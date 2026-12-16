@@ -6,12 +6,14 @@ title: Home
   <img src="assets/brand/logo-light.svg#only-light" alt="DataProbe logo">
   <img src="assets/brand/logo-dark.svg#only-dark" alt="DataProbe logo">
   <div>
-    <div class="dp-hero__wordmark">DataProbe</div>
+    <h1 class="dp-hero__wordmark">DataProbe</h1>
     <div class="dp-hero__tagline">An interactive visualization tool for Lance datasets.</div>
   </div>
 </div>
 
-# Explore high-dimensional data and connected entities in [lance-csr](https://lance-csr.hdclabs.ai/) through an intuitive visual interface.
+!!! tip "Built on lance-csr"
+
+    Explore high-dimensional data and connected entities in [lance-csr](https://lance-csr.hdclabs.ai/) through an intuitive visual interface.
 
 **DataProbe** is a native application for interactively exploring high-dimensional data and connected entities
 stored in [Lance](https://lance.org/) tables. It runs read-only openCypher queries on

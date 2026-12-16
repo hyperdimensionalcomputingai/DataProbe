@@ -58,7 +58,10 @@
   margin: 0;
 }
 
-.dp-hero__wordmark {
+/* The page's h1: keep the lockup's size and spacing, not the theme's heading style. */
+.md-typeset .dp-hero__wordmark {
+  margin: 0;
+  color: inherit;
   font-size: 2rem;
   font-weight: 700;
   letter-spacing: -0.025em;
