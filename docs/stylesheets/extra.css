@@ -18,6 +18,13 @@
   --md-mermaid-node-bg-color: #cd6f3e24;
 }
 
+/* In dark mode the primary button's fill is light, so its text must be dark, at rest and on hover. */
+[data-md-color-scheme="slate"] .md-typeset .md-button--primary,
+[data-md-color-scheme="slate"] .md-typeset .md-button--primary:hover,
+[data-md-color-scheme="slate"] .md-typeset .md-button--primary:focus {
+  color: #0a0a0d;
+}
+
 /* The theme hides #only-dark images only inside page content; the header logo needs it too. */
 [data-md-color-scheme="default"] img[src$="#only-dark"] {
   display: none;
