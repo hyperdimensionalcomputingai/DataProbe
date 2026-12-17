@@ -3,8 +3,8 @@
 name: Version Bump
 on:
   schedule:
-    # Mondays 11:00 UTC (6:00 US Eastern).
-    - cron: '0 11 * * 1'
+    # Mondays 08:00 UTC (3:00 US Eastern).
+    - cron: '0 8 * * 1'
   workflow_dispatch:
   push:
     branches:

@@ -101,7 +101,7 @@ and manual dry runs keep their installers as workflow artifacts for 30 days; tag
 publish them as a GitHub Release with `SHA256SUMS.txt` and `build-info.json`. No build
 commits to `main` or opens a pull request.
 
-The **Version Bump** workflow runs Mondays at 11:00 UTC (or by hand). If any pull
+The **Version Bump** workflow runs Mondays at 08:00 UTC (or by hand). If any pull
 request merged into `main` in the past week, it opens (or refreshes) one PR from
 `release/version-bump` that moves every version string to the next minor release, such
 as 0.1.0 to 0.2.0, and lists the changes since the last tag. With no merges that week,
