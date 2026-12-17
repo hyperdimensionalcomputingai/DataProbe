@@ -101,14 +101,21 @@ and manual dry runs keep their installers as workflow artifacts for 30 days; tag
 publish them as a GitHub Release with `SHA256SUMS.txt` and `build-info.json`. No build
 commits to `main` or opens a pull request.
 
+The **Version Bump** workflow runs Mondays at 11:00 UTC (or by hand). If any pull
+request merged into `main` in the past week, it opens (or refreshes) one PR from
+`release/version-bump` that moves every version string to the next minor release, such
+as 0.1.0 to 0.2.0, and lists the changes since the last tag. With no merges that week,
+no PR appears. Merging it tags `vX.Y.Z` on `main` and starts the release build, which
+publishes the installers. GitHub starts no checks on a PR opened by its own token, so
+the workflow runs the release metadata checks itself before pushing.
+
 The publish job uses only GitHub's temporary token with `contents: write` and
 `actions: read`. No publisher credentials or separate PAT are needed.
 
-To release: update `package.json`, both root version entries in `package-lock.json`,
-`apps/desktop/src-tauri/Cargo.toml`, its Cargo lock entry and `tauri.conf.json` together;
-update affected usage documentation in the same change; run the release checks;
-commit, then push a matching tag from the reviewed revision. CI publishes the
-release and its notes. Official publisher signing can be added later;
+To release by hand instead, run `python scripts/desktop_release.py bump` (it updates
+npm, npm lock, Cargo, Cargo lock, Tauri, the in-app version and the example installer
+names together), run the release checks, and merge the change to `main`; the Version Bump
+workflow then tags it and CI publishes the release and its notes. Official publisher signing can be added later;
 these workflows never describe ad-hoc signing or checksums as publisher verification.
 
 Release tooling needs Python 3.12+, Node 22+, Rust 1.95 and the Tauri native

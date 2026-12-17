@@ -1,7 +1,7 @@
 """Pure release metadata/document rules; package checks use real native artifacts in CI."""
 import os
 import unittest
-from desktop_release import TARGETS, asset_name, metadata, release_notes, release_tag, render, transient_bundle_failure
+from desktop_release import TARGETS, asset_name, metadata, next_minor, release_notes, release_tag, render, transient_bundle_failure
 
 
 class ReleaseTests(unittest.TestCase):
@@ -14,6 +14,10 @@ class ReleaseTests(unittest.TestCase):
     def test_versions_and_icons(self):
         _, _, version = metadata()
         self.assertTrue(version)
+
+    def test_weekly_bump_is_the_next_minor(self):
+        self.assertEqual(next_minor('0.1.0'),'0.2.0')
+        self.assertEqual(next_minor('1.9.3'),'1.10.0')
 
     def test_complete_matching_builds_are_required(self):
         os.environ.setdefault('GITHUB_REPOSITORY','hyperdimensionalcomputingai/example')

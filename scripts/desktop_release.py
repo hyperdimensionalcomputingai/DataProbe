@@ -48,6 +48,39 @@ def metadata():
     return config, cargo, version
 
 
+def next_minor(version):
+    major, minor, _ = map(int, version.split('.'))
+    return f'{major}.{minor+1}.0'
+
+
+def bump():
+    """Move every app version string to the next minor release; returns the new version."""
+    _, _, current = metadata()
+    new = next_minor(current)
+    old = re.escape(current)
+    crates = rf'(name = "dataprobe-[a-z]+"\nversion = )"{old}"'
+    # (file, pattern, replacement, expected matches): a count mismatch means a version string moved.
+    edits = [
+        ('package.json', rf'^(  "version": )"{old}"', rf'\1"{new}"', 1),
+        ('package-lock.json', rf'("name": "dataprobe",\n\s*"version": )"{old}"', rf'\1"{new}"', 2),
+        ('apps/desktop/src-tauri/tauri.conf.json', rf'^(  "version": )"{old}"', rf'\1"{new}"', 1),
+        ('apps/desktop/src-tauri/Cargo.toml', crates, rf'\1"{new}"', 1),
+        ('crates/dataprobe-core/Cargo.toml', crates, rf'\1"{new}"', 1),
+        ('crates/dataprobe-server/Cargo.toml', crates, rf'\1"{new}"', 1),
+        ('Cargo.lock', crates, rf'\1"{new}"', 3),
+        ('packages/app/ProbeApp.tsx', rf'(const APP_VERSION = )"{old}"', rf'\1"{new}"', 1),
+        ('README.md', rf'DataProbe-{old}-', f'DataProbe-{new}-', 1),
+        ('docs/install-dataprobe.md', rf'DataProbe-{old}-', f'DataProbe-{new}-', 1),
+    ]
+    for path, pattern, replacement, expected in edits:
+        file = ROOT/path
+        text, count = re.subn(pattern, replacement, file.read_text(), flags=re.M)
+        assert count == expected, f'{path}: expected {expected} version strings, found {count}'
+        file.write_text(text)
+    assert metadata()[2] == new
+    return new
+
+
 def prepare():
     """Prepare distributable backend resources without creating an installation or secrets."""
     metadata()
@@ -272,13 +305,14 @@ def summarize(directory, publish=False):
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument('command', choices=['check','prepare','build','summarize'])
+    parser.add_argument('command', choices=['check','bump','prepare','build','summarize'])
     parser.add_argument('--target', choices=TARGETS)
     parser.add_argument('--mode', choices=['check','dry_run','release'],default='dry_run')
     parser.add_argument('--artifacts', default='.runtime/downloaded-desktop')
     parser.add_argument('--publish', action='store_true')
     args = parser.parse_args()
     if args.command=='check': metadata()
+    elif args.command=='bump': print(bump())
     elif args.command=='prepare': prepare()
     elif args.command=='build': build(args.target,args.mode)
     else: summarize(args.artifacts,args.publish)
