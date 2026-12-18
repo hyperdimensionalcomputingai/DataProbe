@@ -1,4 +1,4 @@
-import type { Source } from "./types";
+import type { Field, Source } from "./types";
 
 export interface EmbeddingColumn {
   table: string;
@@ -15,9 +15,8 @@ export interface EmbeddingColumn {
 export function embeddingColumns(source: Source): EmbeddingColumn[] {
   return source.tables.flatMap((table) =>
     table.fields.flatMap((field) => {
-      const size = Number(/^FixedSizeList\((\d+) x /.exec(field.dataType)?.[1]);
-      const float = /^Float(16|32|64)$/.test(field.children[0]?.dataType ?? "");
-      if (!(size >= 8 && float)) return [];
+      const size = embeddingDimension(field);
+      if (!size) return [];
       const label = source.mapping?.nodes.find(
         (n) => n.table === table.name,
       )?.label;
@@ -32,6 +31,13 @@ export function embeddingColumns(source: Source): EmbeddingColumn[] {
       ];
     }),
   );
+}
+
+/** The vector length when the field is an embedding column, otherwise 0. */
+export function embeddingDimension(field: Field): number {
+  const size = Number(/^FixedSizeList\((\d+) x /.exec(field.dataType)?.[1]);
+  const float = /^Float(16|32|64)$/.test(field.children[0]?.dataType ?? "");
+  return size >= 8 && float ? size : 0;
 }
 
 /** Eight categorical hues in fixed order, tuned for luminous clarity and colour-blind separation

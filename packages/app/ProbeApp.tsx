@@ -40,7 +40,7 @@ import {
 } from "@fortawesome/free-solid-svg-icons";
 import { EmbeddingView } from "./EmbeddingView";
 import { NavTooltip } from "./NavTooltip";
-import { embeddingColumns } from "./embeddings";
+import { embeddingColumns, embeddingDimension } from "./embeddings";
 import type {
   Appearance,
   Entity,
@@ -4762,7 +4762,7 @@ function MapColumns({
   );
 }
 
-function EntityInspector({
+export function EntityInspector({
   entity,
   source,
   virtualValues,
@@ -4778,6 +4778,15 @@ function EntityInspector({
       (t) => t.name === entity.table,
     )?.fields ?? [];
   const style = typeStyle(source, entity.label);
+  const dimension = (key: string) => {
+    const field = fields.find((f) => f.name === key);
+    return field ? embeddingDimension(field) : 0;
+  };
+  // Raw vectors mean little to a reader, so they go after the metadata.
+  const entries = Object.entries({
+    ...entity.properties,
+    ...virtualValues,
+  }).sort(([a], [b]) => Number(dimension(a) > 0) - Number(dimension(b) > 0));
   return (
     <>
       <div className="inspector-identity">
@@ -4811,24 +4820,26 @@ function EntityInspector({
         />
       )}
       <div className="property-list">
-        {Object.entries({ ...entity.properties, ...virtualValues }).map(
-          ([key, value]) => (
-            <div className="property" key={key}>
-              <div className="property-key">
-                <strong>{key}</strong>
-                <code>
-                  {source.workspace.visual?.properties.some(
-                    (p) => p.label === entity.label && p.name === key,
-                  )
-                    ? "Virtual value"
-                    : (fields.find((f) => f.name === key)?.dataType ?? "Value")}
-                </code>
-                <Copy value={value} />
-              </div>
-              <ValueView value={value} />
+        {entries.map(([key, value]) => (
+          <div className="property" key={key}>
+            <div className="property-key">
+              <strong>{key}</strong>
+              <code>
+                {source.workspace.visual?.properties.some(
+                  (p) => p.label === entity.label && p.name === key,
+                )
+                  ? "Virtual value"
+                  : (fields.find((f) => f.name === key)?.dataType ?? "Value")}
+              </code>
+              <Copy value={value} />
             </div>
-          ),
-        )}
+            {dimension(key) && value !== null ? (
+              <HiddenValues value={value} count={dimension(key)} />
+            ) : (
+              <ValueView value={value} />
+            )}
+          </div>
+        ))}
       </div>
     </>
   );
@@ -4916,6 +4927,22 @@ export function RelationshipRecords({
   );
 }
 
+/** Embedding values stay hidden until asked for; the copy button still copies them. */
+function HiddenValues({ value, count }: { value: Value; count: number }) {
+  const [shown, setShown] = useState(false);
+  return (
+    <>
+      <button
+        className="value-more"
+        aria-expanded={shown}
+        onClick={() => setShown(!shown)}
+      >
+        {shown ? "Hide values" : `Show ${count.toLocaleString()} values`}
+      </button>
+      {shown && <ValueView value={value} />}
+    </>
+  );
+}
 function Copy({ value }: { value: Value }) {
   const [copied, setCopied] = useState(false);
   return (
