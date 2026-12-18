@@ -35,7 +35,9 @@ Open **Embeddings** from the left sidebar to project a vector column and explore
    **Projected** coordinates, and **First values**) along with the **Nearest by cosine** list.
 4. **Adjust K or jump to the graph:** Change **K** (`1` to `100`, default `10`) to widen or narrow the exact
    cosine search. Click any neighbour to focus on it, or for a mapped node table click **Properties** or
-   **Show in graph** to inspect that node on the graph canvas.
+   **Show in graph** to inspect that node on the graph canvas. Clicking a point on the plot also opens a ring
+   around it with **Explore graph**. Both open the graph on that node and its direct neighbours; choose
+   **Show all** there to bring back the rest of the loaded graph.
 
 <figure class="dp-shot" markdown>
 ![DataProbe Embeddings 2D view projecting people.embedding colored by affiliation with Mary Jackson selected and Nearest by cosine listed on the right](assets/screenshots/embeddings.png)

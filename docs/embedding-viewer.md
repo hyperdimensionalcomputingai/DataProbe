@@ -179,8 +179,9 @@ DataProbe lets you pick any scalar column and colours every value of it:
   then the status line.
 - **Inspector:** before anything is selected, it shows the table, column, dimension and sample note.
   After a selection, a mapped node table offers **Properties**, which opens the app's own inspector on the
-  entity, and **Show in graph**, which reads the node through `inspect`, adds it to the graph and switches
-  to it. In
+  entity, and **Show in graph**, which reads the node through `inspect`, adds it to the graph, switches
+  to it and opens its first-degree neighbourhood (the graph's Neighbours action). Clicking a point on the
+  plot opens the graph's action ring around it, with **Explore graph** doing the same. In
   every case it shows the vector statistics and the nearest list with the K control.
 - Opening a space shows a progress state with Cancel. The work can take seconds for a large table.
 - It works without a graph mapping. A raw directory of Lance tables with a vector column can be viewed

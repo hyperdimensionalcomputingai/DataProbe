@@ -25,6 +25,8 @@ export interface Plot3DNode {
 
 export interface EmbeddingPlot3DHandle {
   fit: () => void;
+  /** Where a point is drawn, in pixels from the stage's top left; null when it isn't in view. */
+  screenPosition: (nodeId: number) => { x: number; y: number } | null;
 }
 
 interface Props {
@@ -454,6 +456,7 @@ const EmbeddingPlot3D = forwardRef<EmbeddingPlot3DHandle, Props>(
     const sceneApiRef = useRef<{
       fit: (animate: boolean) => void;
       focusNode: (nodeId: number) => void;
+      screenPosition: EmbeddingPlot3DHandle["screenPosition"];
       syncVisualState: () => void;
       syncGeometry: () => void;
       syncTheme: () => void;
@@ -464,6 +467,8 @@ const EmbeddingPlot3D = forwardRef<EmbeddingPlot3DHandle, Props>(
       ref,
       () => ({
         fit: () => sceneApiRef.current?.fit(true),
+        screenPosition: (nodeId) =>
+          sceneApiRef.current?.screenPosition(nodeId) ?? null,
       }),
       [],
     );
@@ -1065,9 +1070,23 @@ const EmbeddingPlot3D = forwardRef<EmbeddingPlot3DHandle, Props>(
       renderer.domElement.addEventListener("pointermove", handlePointerMove);
       renderer.domElement.addEventListener("pointerleave", handlePointerLeave);
 
+      const screenPosition = (nodeId: number) => {
+        const n = nodesRef.current.find((m) => m.id === nodeId);
+        if (!n) return null;
+        camera.updateMatrixWorld();
+        projVec.set(n.x, n.y, n.z).project(camera);
+        if (projVec.z < -1 || projVec.z > 1) return null;
+        const rect = renderer.domElement.getBoundingClientRect();
+        return {
+          x: (projVec.x * 0.5 + 0.5) * rect.width,
+          y: (-projVec.y * 0.5 + 0.5) * rect.height,
+        };
+      };
+
       sceneApiRef.current = {
         fit,
         focusNode,
+        screenPosition,
         syncVisualState,
         syncGeometry,
         syncTheme,

@@ -1767,6 +1767,8 @@ export function ProbeApp({ provider }: { provider: Provider }) {
       setView("graph");
       setSelection({ kind: "entity", entity: full });
       setInspector(true);
+      // Land on the record and its first-degree neighbours; Show all brings back the rest.
+      await expandNode(full, "neighbourhood");
     } catch (e) {
       if (ticket === generation.current) setError(String(e));
     }

@@ -3316,6 +3316,7 @@ button.primary,
   min-height: 0;
 }
 .embedding-plot {
+  position: relative;
   display: flex;
   flex-direction: column;
   min-width: 0;
@@ -3381,6 +3382,13 @@ button.primary,
   height: 9px;
   margin-right: 5px;
   border-radius: 50%;
+}
+/* Moved each frame to follow the clicked point; the ring centres itself on it. */
+.embedding-menu-anchor {
+  position: absolute;
+  width: 0;
+  height: 0;
+  z-index: 35;
 }
 .embedding-canvas {
   position: relative;

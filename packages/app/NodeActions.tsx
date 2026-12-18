@@ -15,7 +15,7 @@ export function NodeActions({
   y,
   title,
   actions,
-  queries,
+  queries = [],
   onQuery,
   onClose,
   stage = false,
@@ -24,8 +24,9 @@ export function NodeActions({
   y: number;
   title: string;
   actions: CanvasAction[];
-  queries: SavedQuery[];
-  onQuery: (q: SavedQuery) => void;
+  queries?: SavedQuery[];
+  /** Without it the ring has no Saved queries item. */
+  onQuery?: (q: SavedQuery) => void;
   onClose: () => void;
   stage?: boolean;
 }) {
@@ -53,16 +54,18 @@ export function NodeActions({
       document.removeEventListener("keydown", key);
     };
   }, []);
-  const all: CanvasAction[] = [
-    ...actions,
-    {
-      id: "queries",
-      label: "Saved queries",
-      symbol: "⌘",
-      disabled: !queries.length,
-      run: () => setShowQueries((v) => !v),
-    },
-  ];
+  const all: CanvasAction[] = onQuery
+    ? [
+        ...actions,
+        {
+          id: "queries",
+          label: "Saved queries",
+          symbol: "⌘",
+          disabled: !queries.length,
+          run: () => setShowQueries((v) => !v),
+        },
+      ]
+    : actions;
   return (
     <div
       ref={root}
@@ -120,7 +123,11 @@ export function NodeActions({
               mid = (start + end) / 2;
             const p = (r: number, t: number) =>
               `${Math.cos(t) * r},${Math.sin(t) * r}`;
-            const d = `M ${p(102, start)} A 102 102 0 0 1 ${p(102, end)} L ${p(38, end)} A 38 38 0 0 0 ${p(38, start)} Z`;
+            // An arc can't start and end at one point, so a lone action draws two circles, the inner one reversed to cut the hole.
+            const d =
+              all.length === 1
+                ? "M 0,-102 A 102 102 0 0 1 0,102 A 102 102 0 0 1 0,-102 Z M 0,-38 A 38 38 0 0 0 0,38 A 38 38 0 0 0 0,-38 Z"
+                : `M ${p(102, start)} A 102 102 0 0 1 ${p(102, end)} L ${p(38, end)} A 38 38 0 0 0 ${p(38, start)} Z`;
             return (
               <g
                 key={a.id}
@@ -172,7 +179,7 @@ export function NodeActions({
           <strong>{stage ? "Global saved queries" : `${title} queries`}</strong>
           {queries.length ? (
             queries.map((q) => (
-              <button key={q.id} role="menuitem" onClick={() => onQuery(q)}>
+              <button key={q.id} role="menuitem" onClick={() => onQuery?.(q)}>
                 {q.name}
               </button>
             ))

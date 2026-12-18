@@ -114,6 +114,10 @@ function transport(prepare: Promise<unknown>) {
         return { nodes: [], edges: [] };
       case "inspect":
         return ada;
+      case "neighbor-compile":
+        return { query: "MATCH (n)--(m) RETURN n, m", parameters: {} };
+      case "query":
+        return { graph: { nodes: [ada], edges: [] }, truncated: false };
       case "cancel":
         return { cancelled: true };
       case "close":
@@ -316,7 +320,7 @@ it("asks for a review instead of drawing an unvalidated schema", async () => {
 });
 
 it("returning to Embeddings clears the entity Show in graph selected", async () => {
-  const { provider } = transport(
+  const { provider, rpc } = transport(
     Promise.resolve({
       mapping: source.mapping,
       findings: [],
@@ -332,6 +336,11 @@ it("returning to Embeddings clears the entity Show in graph selected", async () 
   await act(async () => embeddings().click());
   await act(async () => button("Show in graph").click());
   expect(inspector()?.textContent).toContain("Ada");
+  // It lands on the record's neighbourhood, not the whole loaded graph.
+  expect(rpc).toHaveBeenCalledWith(
+    expect.objectContaining({ op: "neighbor-compile", entityId: ada.id }),
+  );
+  expect(container.querySelector('[role="alert"]')).toBeNull();
   await act(async () => embeddings().click());
   expect(inspector()).toBeNull();
 });
