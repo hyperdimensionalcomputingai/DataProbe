@@ -126,6 +126,8 @@ export function EmbeddingView({
   const [menu, setMenu] = useState<number>();
   const menuAnchor = useRef<HTMLDivElement>(null);
   const [row, setRow] = useState<Row>();
+  /** The opened space the row was read from, so a row can't outlive its space. */
+  const [rowOf, setRowOf] = useState<Summary>();
   const [rowError, setRowError] = useState<ShownError>();
   const box = useRef<HTMLDivElement>(null);
   const view = useRef<any>(null);
@@ -186,7 +188,11 @@ export function EmbeddingView({
     let current = true;
     setRowError(undefined);
     rpc<Row>("embedding-nearest", { ...target, i: selected, k }).then(
-      (r) => current && setRow(r),
+      (r) => {
+        if (!current) return;
+        setRow(r);
+        setRowOf(data);
+      },
       (e) => current && setRowError(shownError(e)),
     );
     return () => {
@@ -404,6 +410,10 @@ export function EmbeddingView({
     : "";
   const selectedEntity = row && entity(row.point);
   const menuOpen = menu !== undefined && menu === selected && !!data;
+  // The last row stays shown while the next one loads; the ring acts only on its own point's record.
+  const menuRow =
+    row && rowOf === data && row.point.i === menu ? row : undefined;
+  const menuEntity = menuRow && entity(menuRow.point);
 
   return (
     <div className="embeddings">
@@ -826,20 +836,20 @@ export function EmbeddingView({
             <NodeActions
               x={0}
               y={0}
-              title={row?.point.name ?? "Point"}
+              title={graph.nodes.find((n) => n.id === menu)?.name ?? "Point"}
               actions={[
                 {
                   id: "explore",
                   label: "Explore graph",
                   symbol: "◎",
-                  disabled: !selectedEntity,
-                  hint: !row
+                  disabled: !menuEntity,
+                  hint: !menuRow
                     ? "Reading the record"
-                    : !selectedEntity
+                    : !menuEntity
                       ? "This table isn't a node type in the graph"
                       : undefined,
                   run: () => {
-                    if (selectedEntity) onShowInGraph(selectedEntity);
+                    if (menuEntity) onShowInGraph(menuEntity);
                     setMenu(undefined);
                   },
                 },

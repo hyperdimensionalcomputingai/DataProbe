@@ -1,0 +1,178 @@
+// @vitest-environment jsdom
+import { act, useImperativeHandle, type Ref } from "react";
+import { createRoot, type Root } from "react-dom/client";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { EmbeddingView } from "./EmbeddingView";
+import type { Source } from "./types";
+
+// Canvas drawing needs a browser; the stand-in lists each point as a button.
+vi.mock("react-force-graph-2d", () => ({
+  default: ({
+    ref,
+    graphData,
+    onNodeClick,
+  }: {
+    ref: Ref<unknown>;
+    graphData: { nodes: { id: number; name: string }[] };
+    onNodeClick: (n: { id: number }) => void;
+  }) => {
+    useImperativeHandle(ref, () => ({
+      graph2ScreenCoords: () => ({ x: 10, y: 10 }),
+      zoomToFit: () => {},
+    }));
+    return graphData.nodes.map((n) => (
+      <button key={n.id} onClick={() => onNodeClick(n)}>
+        point {n.name}
+      </button>
+    ));
+  },
+}));
+
+const float = {
+  name: "item",
+  dataType: "Float32",
+  nullable: true,
+  children: [],
+};
+const source = {
+  sessionId: "s",
+  workspace: { appearance: {} },
+  tables: [
+    {
+      name: "people",
+      rows: 2,
+      fields: [
+        {
+          name: "embedding",
+          dataType: "FixedSizeList(8 x Float32)",
+          nullable: true,
+          children: [float],
+        },
+      ],
+    },
+  ],
+  mapping: { nodes: [{ label: "Person", table: "people" }], edges: [] },
+} as unknown as Source;
+const summary = {
+  table: "people",
+  column: "embedding",
+  dimension: 8,
+  stored: "Float32",
+  label: "Person",
+  total: 2,
+  loaded: 2,
+  skipped: 0,
+  sampled: false,
+  budgetMib: 512,
+  explained: [0.5, 0.3, 0.2],
+  colourable: [],
+  colourBy: null,
+  points: {
+    i: [0, 1],
+    name: ["Ada", "Grace"],
+    x: [1, -1],
+    y: [0, 0],
+    z: [0, 0],
+  },
+};
+const row = (i: number, name: string) => ({
+  point: {
+    i,
+    row: i,
+    name,
+    id: JSON.stringify(["people", "Person", i + 1]),
+    rank: null,
+    x: 0,
+    y: 0,
+    z: 0,
+  },
+  vector: {
+    dimension: 8,
+    stored: "Float32",
+    norm: 1,
+    positive: 0.5,
+    first: [],
+  },
+  nearest: [],
+});
+
+let container: HTMLDivElement, root: Root;
+beforeEach(() => {
+  Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+  // Report a real plot size so the plot renders.
+  vi.stubGlobal(
+    "ResizeObserver",
+    class {
+      constructor(private report: () => void) {}
+      observe() {
+        this.report();
+      }
+      disconnect() {}
+    },
+  );
+  vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(400);
+  vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockReturnValue(300);
+  container = document.createElement("div");
+  document.body.append(container);
+  root = createRoot(container);
+});
+afterEach(async () => {
+  await act(async () => root.unmount());
+  container.remove();
+  vi.unstubAllGlobals();
+  vi.restoreAllMocks();
+});
+
+it("acts only on the clicked point's record while it loads", async () => {
+  let finishGrace!: (value: unknown) => void;
+  const grace = new Promise((resolve) => (finishGrace = resolve));
+  const rpc = vi.fn(async (op: string, body?: Record<string, unknown>) => {
+    if (op === "embedding-open") return summary;
+    if (op === "embedding-nearest")
+      return body?.i === 0 ? row(0, "Ada") : grace;
+    return null;
+  });
+  const onShowInGraph = vi.fn();
+  await act(async () =>
+    root.render(
+      <EmbeddingView
+        source={source}
+        theme="dark"
+        rpc={rpc as never}
+        onProperties={() => {}}
+        onShowInGraph={onShowInGraph}
+      />,
+    ),
+  );
+  const point = (name: string) =>
+    [...container.querySelectorAll("button")].find(
+      (b) => b.textContent === `point ${name}`,
+    )!;
+  const explore = () =>
+    container.querySelector<SVGGElement>('[role="menuitem"]')!;
+  const click = (element: Element) =>
+    act(async () =>
+      element.dispatchEvent(new MouseEvent("click", { bubbles: true })),
+    );
+
+  await click(point("Ada"));
+  expect(explore().getAttribute("aria-disabled")).toBe("false");
+
+  // Ada's record is still loaded while Grace's is read.
+  await click(point("Grace"));
+  expect(
+    container.querySelector('[role="menu"]')!.getAttribute("aria-label"),
+  ).toBe("Grace");
+  expect(explore().getAttribute("aria-disabled")).toBe("true");
+  await click(explore());
+  expect(onShowInGraph).not.toHaveBeenCalled();
+
+  await act(async () => finishGrace(row(1, "Grace")));
+  expect(explore().getAttribute("aria-disabled")).toBe("false");
+  await click(explore());
+  expect(onShowInGraph).toHaveBeenCalledOnce();
+  expect(onShowInGraph.mock.calls[0][0]).toMatchObject({
+    id: JSON.stringify(["people", "Person", 2]),
+    key: 2,
+  });
+});
