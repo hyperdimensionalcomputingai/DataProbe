@@ -3,7 +3,7 @@ import {
   graphData,
   filterGraph,
   linkMidpoint,
-  linkNormal,
+  countSide,
   linkArrow,
   linkCurvature,
   graphBounds,
@@ -243,18 +243,19 @@ describe("graph presentation contract", () => {
     expect(linkMidpoint(start, end, [4, 8])).toEqual({ x: 4, y: 4 });
     expect(linkMidpoint(start, start, [8, 8, -8, 8])).toEqual({ x: 0, y: 6 });
   });
-  it("sets relationship counts beside the label: below, to the right, or outside a loop", () => {
-    const close = (v: { x: number; y: number }, x: number, y: number) => {
-      expect(v.x).toBeCloseTo(x);
-      expect(v.y).toBeCloseTo(y);
-    };
-    const start = { x: 0, y: 0 };
-    close(linkNormal(start, { x: 8, y: 0 }), 0, 1);
-    close(linkNormal({ x: 8, y: 0 }, start), 0, 1);
-    close(linkNormal(start, { x: 0, y: 8 }), 1, 0);
-    close(linkNormal(start, { x: 0, y: -8 }), 1, 0);
-    // A self-loop curving up from its node puts the count above the loop.
-    close(linkNormal(start, start, [8, -8, -8, -8]), 0, -1);
+  it("centres relationship counts below their label, or beside it on steep links", () => {
+    const start = { x: 0, y: 0 },
+      below = { x: 0, y: 1 },
+      right = { x: 1, y: 0 };
+    expect(countSide(start, { x: 8, y: 0 })).toEqual(below);
+    expect(countSide({ x: 8, y: 0 }, start)).toEqual(below);
+    // Both diagonals get the same side, whichever way they slope.
+    expect(countSide(start, { x: -8, y: -8 })).toEqual(below);
+    expect(countSide(start, { x: -8, y: 3 })).toEqual(below);
+    expect(countSide(start, { x: 0, y: 8 })).toEqual(right);
+    expect(countSide(start, { x: 2, y: -8 })).toEqual(right);
+    // A self-loop's label sits at its apex, where the loop runs across.
+    expect(countSide(start, start, [8, -8, -8, -8])).toEqual(below);
   });
 });
 

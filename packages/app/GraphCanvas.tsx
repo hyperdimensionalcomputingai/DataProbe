@@ -20,7 +20,7 @@ import { forceCollide, forceX, forceY } from "d3-force-3d";
 import {
   graphData,
   linkMidpoint,
-  linkNormal,
+  countSide,
   linkArrow,
   linkCurvature,
   loopCurvature,
@@ -624,9 +624,9 @@ export function GraphCanvas({
       text: string;
       x: number;
       y: number;
-      /** Schema only: the relationship count, set beside the label along `normal`. */
+      /** Schema only: the relationship count, set beside the label on `side`. */
       count?: number;
-      normal?: { x: number; y: number };
+      side?: { x: number; y: number };
     }[]
   >([]);
   const reduced = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
@@ -1417,12 +1417,12 @@ export function GraphCanvas({
               ctx.strokeText(text, x, y);
               ctx.fillText(text, x, y);
               cells.forEach((key) => labelCells.current.add(key));
-              if (label.count !== undefined && label.normal) {
+              if (label.count !== undefined && label.side) {
                 // The count is secondary: smaller, muted, and set off to one side of the label.
                 const count = label.count.toLocaleString();
                 ctx.font = '10px "Source Sans 3 Variable", system-ui';
                 const width = ctx.measureText(count).width,
-                  { x: nx, y: ny } = label.normal,
+                  { x: nx, y: ny } = label.side,
                   away =
                     Math.abs(nx) * (half + 6 + width / 2) +
                     Math.abs(ny) * (bottom + 8);
@@ -1759,7 +1759,7 @@ export function GraphCanvas({
                     x: midpoint.x,
                     y: midpoint.y,
                     count: l.entity.schemaCount,
-                    normal: linkNormal(
+                    side: countSide(
                       { x: a.x, y: a.y ?? 0 },
                       { x: b.x, y: b.y ?? 0 },
                       l.__controlPoints,
