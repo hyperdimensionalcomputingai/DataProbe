@@ -3,6 +3,7 @@ import {
   graphData,
   filterGraph,
   linkMidpoint,
+  linkNormal,
   linkArrow,
   linkCurvature,
   graphBounds,
@@ -241,6 +242,19 @@ describe("graph presentation contract", () => {
     expect(linkMidpoint(start, end)).toEqual({ x: 4, y: 0 });
     expect(linkMidpoint(start, end, [4, 8])).toEqual({ x: 4, y: 4 });
     expect(linkMidpoint(start, start, [8, 8, -8, 8])).toEqual({ x: 0, y: 6 });
+  });
+  it("sets relationship counts beside the label: below, to the right, or outside a loop", () => {
+    const close = (v: { x: number; y: number }, x: number, y: number) => {
+      expect(v.x).toBeCloseTo(x);
+      expect(v.y).toBeCloseTo(y);
+    };
+    const start = { x: 0, y: 0 };
+    close(linkNormal(start, { x: 8, y: 0 }), 0, 1);
+    close(linkNormal({ x: 8, y: 0 }, start), 0, 1);
+    close(linkNormal(start, { x: 0, y: 8 }), 1, 0);
+    close(linkNormal(start, { x: 0, y: -8 }), 1, 0);
+    // A self-loop curving up from its node puts the count above the loop.
+    close(linkNormal(start, start, [8, -8, -8, -8]), 0, -1);
   });
 });
 

@@ -148,6 +148,27 @@ export function linkMidpoint(
   return linkPoint(a, b, controls, 0.5);
 }
 
+/** A unit vector across the link at its midpoint, for placing text beside it.
+ * It points down the screen, or away from the node for a self-loop. */
+export function linkNormal(
+  a: { x: number; y: number },
+  b: { x: number; y: number },
+  controls?: number[] | null,
+) {
+  const unit = (x: number, y: number) => {
+    const length = Math.hypot(x, y);
+    return length ? { x: x / length, y: y / length } : { x: 0, y: 1 };
+  };
+  if (a.x === b.x && a.y === b.y) {
+    const mid = linkPoint(a, b, controls, 0.5);
+    return unit(mid.x - a.x, mid.y - a.y);
+  }
+  const p = linkPoint(a, b, controls, 0.45),
+    q = linkPoint(a, b, controls, 0.55);
+  const n = unit(p.y - q.y, q.x - p.x);
+  return n.y < 0 || (n.y === 0 && n.x < 0) ? { x: -n.x, y: -n.y } : n;
+}
+
 function linkPoint(
   a: { x: number; y: number },
   b: { x: number; y: number },

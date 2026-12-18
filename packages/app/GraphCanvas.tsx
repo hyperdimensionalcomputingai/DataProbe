@@ -20,6 +20,7 @@ import { forceCollide, forceX, forceY } from "d3-force-3d";
 import {
   graphData,
   linkMidpoint,
+  linkNormal,
   linkArrow,
   linkCurvature,
   loopCurvature,
@@ -618,7 +619,16 @@ export function GraphCanvas({
     );
   }
   // Edge labels are drawn after nodes so node labels win the collision grid.
-  const edgeLabels = useRef<{ text: string; x: number; y: number }[]>([]);
+  const edgeLabels = useRef<
+    {
+      text: string;
+      x: number;
+      y: number;
+      /** Schema only: the relationship count, set beside the label along `normal`. */
+      count?: number;
+      normal?: { x: number; y: number };
+    }[]
+  >([]);
   const reduced = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
   const colors =
     theme === "light"
@@ -1373,25 +1383,54 @@ export function GraphCanvas({
             ctx.save();
             // Use screen pixels so WebKit never rounds tiny map fonts.
             ctx.scale(1 / scale, 1 / scale);
-            ctx.font = '10px "JetBrains Mono Variable", monospace';
+            const mono = '10px "JetBrains Mono Variable", monospace';
+            ctx.font = mono;
             ctx.textAlign = "center";
+            // Schema labels sit centred on their edge; graph labels sit just above it.
+            ctx.textBaseline = schema ? "middle" : "alphabetic";
             ctx.lineWidth = 3;
             ctx.lineJoin = "round";
             ctx.strokeStyle = colors.background;
             ctx.fillStyle = colors.linkText;
+            const [top, bottom] = schema ? [7, 7] : [12, 4];
             for (const label of edgeLabels.current) {
               const { text } = label,
                 x = label.x * scale,
                 y = label.y * scale;
               const half = ctx.measureText(text).width / 2;
               if (!inView(x, y, half + 12, 16)) continue;
-              if (coversIcon(x - half - 2, y - 12, x + half + 2, y + 4))
+              if (coversIcon(x - half - 2, y - top, x + half + 2, y + bottom))
                 continue;
-              const cells = coveredCells(x - half, y - 10, x + half, y + 2);
+              const cells = coveredCells(
+                x - half,
+                y - top + 2,
+                x + half,
+                y + bottom - 2,
+              );
               if (cells.some((key) => labelCells.current.has(key))) continue;
+              if (schema) {
+                // Mask the edge behind the label so it reads as the edge's name.
+                ctx.fillStyle = colors.background;
+                ctx.fillRect(x - half - 4, y - top, half * 2 + 8, top + bottom);
+                ctx.fillStyle = colors.text;
+              }
               ctx.strokeText(text, x, y);
               ctx.fillText(text, x, y);
               cells.forEach((key) => labelCells.current.add(key));
+              if (label.count !== undefined && label.normal) {
+                // The count is secondary: smaller, muted, and set off to one side of the label.
+                const count = label.count.toLocaleString();
+                ctx.font = '10px "Source Sans 3 Variable", system-ui';
+                const width = ctx.measureText(count).width,
+                  { x: nx, y: ny } = label.normal,
+                  away =
+                    Math.abs(nx) * (half + 6 + width / 2) +
+                    Math.abs(ny) * (bottom + 8);
+                ctx.fillStyle = colors.linkText;
+                ctx.strokeText(count, x + nx * away, y + ny * away);
+                ctx.fillText(count, x + nx * away, y + ny * away);
+                ctx.font = mono;
+              }
             }
             ctx.restore();
           }}
@@ -1582,7 +1621,8 @@ export function GraphCanvas({
               ctx.save();
               if (dim) ctx.globalAlpha = 0.2;
               ctx.scale(1 / scale, 1 / scale);
-              const font = `${onMap ? 12 : Math.max(3 * scale, 12)}px "Source Sans 3 Variable", system-ui`;
+              const fontSize = onMap ? 12 : Math.max(3 * scale, 12);
+              const font = `${fontSize}px "Source Sans 3 Variable", system-ui`;
               const small = '10px "Source Sans 3 Variable", system-ui';
               ctx.textAlign = "center";
               ctx.fillStyle = selected === n.id ? colors.selected : colors.text;
@@ -1596,7 +1636,9 @@ export function GraphCanvas({
               // Leave a full cell between the map hit area and the text.
               // Try above when another marker blocks the space below.
               const bottom = subtitle ? 16 : 3;
-              const candidates = [[cx, (y + r) * scale + (onMap ? 26 : 13)]];
+              // Schema labels grow with zoom, so their gap below the node grows with them.
+              const below = onMap ? 26 : schema ? fontSize + 7 : 13;
+              const candidates = [[cx, (y + r) * scale + below]];
               if (onMap || forceIcons.current.size)
                 candidates.push([
                   cx,
@@ -1710,19 +1752,25 @@ export function GraphCanvas({
               { x: b.x, y: b.y ?? 0 },
               l.__controlPoints,
             );
-            edgeLabels.current.push({
-              text: l.entity.label,
-              x: midpoint.x,
-              y: midpoint.y - (schema ? 14 : 5) / scale,
-            });
-            if (schema)
-              countBadge(
-                ctx,
-                l.entity.schemaCount,
-                midpoint.x,
-                midpoint.y,
-                scale,
-              );
+            edgeLabels.current.push(
+              schema
+                ? {
+                    text: l.entity.label,
+                    x: midpoint.x,
+                    y: midpoint.y,
+                    count: l.entity.schemaCount,
+                    normal: linkNormal(
+                      { x: a.x, y: a.y ?? 0 },
+                      { x: b.x, y: b.y ?? 0 },
+                      l.__controlPoints,
+                    ),
+                  }
+                : {
+                    text: l.entity.label,
+                    x: midpoint.x,
+                    y: midpoint.y - 5 / scale,
+                  },
+            );
           }}
         />
       )}
