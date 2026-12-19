@@ -416,8 +416,12 @@ function easeOutCubic(t: number): number {
   return 1 - Math.pow(1 - t, 3);
 }
 
-// The ground ring stays a fixed size at the bottom of the view; only the camera's tilt and heading move it.
+// The ground ring is fixed at the bottom of the view, drawn as the floor looks from the fitted camera
+// (see computeFitPosition). It doesn't follow the camera: orbiting is always about the cloud's centre,
+// and a ring that turned and tilted with it was disorienting.
 const HORIZON_RINGS = [1, 2, 3, 4];
+const HORIZON_TILT = Math.sin(0.34);
+const HORIZON_TURN = (0.62 * 180) / Math.PI;
 const horizonRadius = (w: number, h: number) =>
   Math.max(Math.min(w * 0.42, h * 0.5, 340), 40);
 
@@ -463,7 +467,6 @@ const EmbeddingPlot3D = forwardRef<EmbeddingPlot3DHandle, Props>(
     rotatingRef.current = rotating;
 
     const hoveredIdxRef = useRef<number>(-1);
-    const horizonRef = useRef<SVGGElement>(null);
     const sceneApiRef = useRef<{
       fit: (animate: boolean) => void;
       zoom: (factor: number) => void;
@@ -1403,19 +1406,6 @@ const EmbeddingPlot3D = forwardRef<EmbeddingPlot3DHandle, Props>(
         orbMaterial.uniforms.uNearDist.value = nearDist;
         orbMaterial.uniforms.uFarDist.value = farDist;
 
-        // Tilt and turn the ground ring with the camera: it reads as the floor seen from where the camera is.
-        if (horizonRef.current) {
-          const off = camera.position.clone().sub(controls.target);
-          const tilt = off.y / Math.max(off.length(), 1e-6);
-          const squash = Math.sign(tilt || 1) * Math.max(Math.abs(tilt), 0.04);
-          const heading = (Math.atan2(off.x, off.z) * 180) / Math.PI;
-          const r = horizonRadius(viewWidth, viewHeight);
-          horizonRef.current.setAttribute(
-            "transform",
-            `translate(${viewWidth / 2} ${viewHeight - 22 - r * Math.abs(squash)}) scale(1 ${squash}) rotate(${heading})`,
-          );
-        }
-
         const grow = prefersReducedMotion
           ? 1
           : Math.min((now - spokesFrom) / 520, 1);
@@ -1512,7 +1502,9 @@ const EmbeddingPlot3D = forwardRef<EmbeddingPlot3DHandle, Props>(
         style={{ width, height }}
       >
         <svg className="embedding-3d-horizon" aria-hidden="true">
-          <g ref={horizonRef}>
+          <g
+            transform={`translate(${width / 2} ${height - 22 - horizonR * HORIZON_TILT}) scale(1 ${HORIZON_TILT}) rotate(${HORIZON_TURN})`}
+          >
             {HORIZON_RINGS.map((ring) => (
               <circle
                 key={ring}
