@@ -3315,16 +3315,20 @@ export function ProbeApp({ provider }: { provider: Provider }) {
               )}
               <kbd>{isMac ? "⌘ ↵" : "Ctrl ↵"}</kbd>
               {running ? (
-                <button
-                  className="run-button stop"
-                  onClick={() =>
-                    request("cancel", { requestId: running }).catch((e) =>
-                      setError(String(e)),
-                    )
-                  }
-                >
-                  <FontAwesomeIcon icon={faStop} /> Cancel
-                </button>
+                <>
+                  {/* The elapsed time hides on narrow windows; the spinner always shows. */}
+                  <span className="spinner small" aria-hidden="true" />
+                  <button
+                    className="run-button stop"
+                    onClick={() =>
+                      request("cancel", { requestId: running }).catch((e) =>
+                        setError(String(e)),
+                      )
+                    }
+                  >
+                    <FontAwesomeIcon icon={faStop} /> Cancel
+                  </button>
+                </>
               ) : (
                 <button
                   className="run-button"

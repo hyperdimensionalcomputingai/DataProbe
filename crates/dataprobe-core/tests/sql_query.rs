@@ -350,3 +350,38 @@ async fn service_dispatches_sql_queries_paging_and_saved_sql() -> anyhow::Result
     assert_eq!(saved_res["rows"][0]["total"], "24");
     Ok(())
 }
+
+/// Vectors are tens of KB each as JSON and nothing in the graph uses them, so graph nodes and
+/// path values carry a short note instead; a column the query returns keeps its values.
+#[tokio::test]
+async fn query_results_summarise_vector_properties() -> anyhow::Result<()> {
+    let temp = tempfile::tempdir()?;
+    let root = temp.path().canonicalize()?;
+    let demo = root.join("demo");
+    fixture::generate(&demo).await?;
+    let service = Service::new(root.clone(), root.join("config"))?;
+    let opened = service.dispatch(json!({"op":"open","path":demo})).await?;
+    let sid = opened["sessionId"].as_str().unwrap().to_string();
+    let run = |id: &str, query: &str| {
+        service.dispatch(json!({"op":"query","sessionId":sid,"requestId":id,"query":query}))
+    };
+
+    let res = run("nodes", "MATCH (n:Person) RETURN n LIMIT 2").await?;
+    let node = &res["graph"]["nodes"][0]["properties"];
+    assert_eq!(node["embedding"], "vector · 16 floats");
+    assert!(node["name"].is_string(), "other properties stay");
+
+    let res = run(
+        "paths",
+        "MATCH path = (a:Person)-[]-(b) RETURN path LIMIT 2",
+    )
+    .await?;
+    assert_eq!(
+        res["rows"][0]["path"]["nodes"][0]["properties"]["embedding"],
+        "vector · 16 floats"
+    );
+
+    let res = run("named", "MATCH (n:Person) RETURN n.embedding AS e LIMIT 1").await?;
+    assert_eq!(res["rows"][0]["e"].as_array().map(Vec::len), Some(16));
+    Ok(())
+}

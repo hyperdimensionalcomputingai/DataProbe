@@ -216,8 +216,15 @@ impl CollectedRows {
         schema: &arrow::datatypes::Schema,
         source: &Source,
     ) -> Result<bool> {
-        for mut row in values::rows(batch) {
-            let size = serde_json::to_vec(&row)?.len();
+        for row in values::rows(batch) {
+            let mut public = row.clone();
+            for field in schema.fields() {
+                if let Some(value) = public.get_mut(field.name()) {
+                    *value = public_value(field.data_type(), value);
+                }
+            }
+            // Budget the row as it is sent, without the engine's internal fields.
+            let size = serde_json::to_vec(&public)?.len();
             if self.rows.len() >= 5000 || self.bytes + size > RESULT_BYTES / 2 {
                 self.truncated = true;
                 return Ok(true);
@@ -233,12 +240,7 @@ impl CollectedRows {
                 );
             }
             self.bytes += size;
-            for field in schema.fields() {
-                if let Some(value) = row.get_mut(field.name()) {
-                    *value = public_value(field.data_type(), value);
-                }
-            }
-            self.rows.push(row);
+            self.rows.push(public);
         }
         Ok(false)
     }
@@ -448,7 +450,19 @@ fn public_value(kind: &DataType, value: &Value) -> Value {
     match kind {
         DataType::Struct(fields) => match graph_value_kind(kind) {
             Some("Node" | "Relationship") => {
-                let mut result = serde_json::json!({"type":value["__lance_csr_identity"]["label"],"properties":value["__lance_csr_properties"]});
+                let mut properties = value["__lance_csr_properties"].clone();
+                if let Some(DataType::Struct(columns)) = fields
+                    .iter()
+                    .find(|f| f.name() == "__lance_csr_properties")
+                    .map(|f| f.data_type())
+                {
+                    for column in columns {
+                        if let Some(n) = crate::embedding::dimension(column.data_type()) {
+                            omit_vector(&mut properties[column.name()], n);
+                        }
+                    }
+                }
+                let mut result = serde_json::json!({"type":value["__lance_csr_identity"]["label"],"properties":properties});
                 if graph_value_kind(kind) == Some("Relationship") {
                     for (public, internal) in [
                         ("source", "__lance_csr_start"),
@@ -929,15 +943,36 @@ fn entity(
             .fields
             .iter()
             .map(|f| {
-                (
-                    f.name.clone(),
-                    property(props, &f.name).cloned().unwrap_or(Value::Null),
-                )
+                let mut value = property(props, &f.name).cloned().unwrap_or(Value::Null);
+                if let Some(n) = vector_dimension(f) {
+                    omit_vector(&mut value, n);
+                }
+                (f.name.clone(), value)
             })
             .collect(),
         source: start,
         target: finish,
     })
+}
+
+/// Vectors stay out of entity properties: one is tens of KB as JSON, nothing in the graph or
+/// results reads it, and the Embeddings view reads its own. A note keeps its presence visible.
+fn omit_vector(value: &mut Value, dimension: usize) {
+    if !value.is_null() {
+        *value = Value::String(format!("vector · {dimension} floats"));
+    }
+}
+
+/// `embedding::dimension` for a described column, whose type Arrow wrote as
+/// `FixedSizeList(768 x Float32)`.
+fn vector_dimension(field: &Field) -> Option<usize> {
+    let (size, item) = field
+        .data_type
+        .strip_prefix("FixedSizeList(")?
+        .strip_suffix(')')?
+        .split_once(" x ")?;
+    let size: usize = size.parse().ok()?;
+    (size >= crate::embedding::MIN_DIMENSION as usize && item.starts_with("Float")).then_some(size)
 }
 
 /// A Cypher identifier for a label or column, so names with spaces or that match keywords work.
@@ -1661,6 +1696,31 @@ mod tests {
     use super::*;
     use arrow::array::{Int64Array, RecordBatch, RecordBatchIterator};
     use lance::dataset::{Dataset, WriteMode, WriteParams};
+
+    #[test]
+    fn vector_dimension_reads_described_float_lists_only() {
+        let field = |data_type: &str| Field {
+            name: "v".into(),
+            data_type: data_type.into(),
+            nullable: true,
+            children: vec![],
+        };
+        assert_eq!(
+            vector_dimension(&field("FixedSizeList(768 x Float32)")),
+            Some(768)
+        );
+        assert_eq!(
+            vector_dimension(&field("FixedSizeList(4096 x Float16)")),
+            Some(4096)
+        );
+        assert_eq!(
+            vector_dimension(&field("FixedSizeList(2 x Float64)")),
+            None,
+            "a location"
+        );
+        assert_eq!(vector_dimension(&field("FixedSizeList(768 x Int32)")), None);
+        assert_eq!(vector_dimension(&field("List(Float32)")), None);
+    }
 
     #[test]
     fn error_body_reports_engine_error_kinds() {
