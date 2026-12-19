@@ -143,6 +143,12 @@ type Link = LinkObject<Node> & {
  * With `nodeRadius`, (x, y) is the node centre and the badge sits outside that node; otherwise it is centred on (x, y).
  */
 let measureContext: CanvasRenderingContext2D | null | undefined;
+/** A stable small number per id, so a relayout puts each edge on the same ring. */
+function hash(id: string): number {
+  let h = 0;
+  for (let i = 0; i < id.length; i++) h = (h * 31 + id.charCodeAt(i)) | 0;
+  return Math.abs(h);
+}
 /** Width of label text in pixels; estimated where no canvas is available, as in tests. */
 function textWidth(text: string, size: number) {
   if (!text) return 0;
@@ -659,6 +665,8 @@ export function GraphCanvas({
       : typeStyle(styleRef.current, node.label).size;
   }
   const nodeRadius = (node: Node) => nodeSize(node) * unit();
+  /** Small and schema graphs name every node; larger ones only once zoomed in. */
+  const labelsAlwaysShown = schema || data.nodes.length < 60;
   // Leave projected positions and relationship paths intact. Both hit testing
   // and painting need the same offsets, even before the first frame after zoom.
   const mapMarkers = useMemo(() => {
@@ -827,6 +835,9 @@ export function GraphCanvas({
         if (node.group?.expanded)
           return groupRadius(node.group.members.length) + 12;
         const size = typeStyle(styleRef.current, node.label).size;
+        // Large graphs show names only once zoomed in, where the label grid culls
+        // overlaps, so only always-labelled small graphs reserve room for them.
+        if (!labelsAlwaysShown) return size + 6;
         const { title, subtitle } = labelLines(node);
         // Labels are measured at 100% zoom. Two lines hang about 30 units below a node,
         // so r + 16 on each of two stacked nodes keeps the upper label off the lower node.
@@ -835,23 +846,41 @@ export function GraphCanvas({
         return Math.max(size + 16, halfWidth + 4);
       }),
     );
-    // Spacing grows linearly with the node count so large samples don't pack into a ball.
-    const spacing = nodeDistance + data.nodes.length / 10;
+    const degree = new Map<string, number>();
+    for (const l of data.links) {
+      const [s, t] = [l.source, l.target].map((end) =>
+        typeof end === "object" ? (end as Node).id : String(end),
+      );
+      degree.set(s, (degree.get(s) ?? 0) + 1);
+      degree.set(t, (degree.get(t) ?? 0) + 1);
+    }
     const link = api.current?.d3Force("link");
     if (link && "distance" in link)
       (
         link as typeof link & { distance: (value: (l: Link) => number) => void }
-      ).distance(
+      ).distance((l) => {
+        const a = l.source as Node,
+          b = l.target as Node;
         // Measured between node borders, so big nodes don't swallow their edges.
-        (l) =>
-          spacing + nodeRadius(l.source as Node) + nodeRadius(l.target as Node),
-      );
-    // Repulsion, not edge length, is what keeps neighbours from touching.
+        const base = nodeDistance + nodeRadius(a) + nodeRadius(b);
+        // A hub's neighbours sit on a few staggered rings, as in Ladybug Explorer,
+        // so dozens of leaves fan out instead of crowding one circle.
+        const hub = Math.max(degree.get(a.id) ?? 0, degree.get(b.id) ?? 0);
+        return hub > 5 ? base * (1 + (hash(l.entity.id) % 3) * 0.5) : base;
+      });
+    // Repulsion keeps neighbours apart. Capping its reach keeps it local, so
+    // hubs and their leaves form clusters instead of an even, structureless disc.
     const charge = api.current?.d3Force("charge");
     if (charge && "strength" in charge)
       (
-        charge as typeof charge & { strength: (value: number) => void }
-      ).strength(-4 * spacing);
+        charge as typeof charge & {
+          strength: (value: number) => typeof charge & {
+            distanceMax: (value: number) => void;
+          };
+        }
+      )
+        .strength(-4 * nodeDistance)
+        .distanceMax(13 * nodeDistance);
     // ForceGraph's own centring force shifts free nodes every tick when fixed
     // nodes hold the centre of mass away from zero, so the anchor pull replaces it.
     api.current?.d3Force("center", null);
@@ -887,13 +916,15 @@ export function GraphCanvas({
   }, [sizeSignature]);
   /** A weak pull to the centre stops disconnected pieces drifting apart; nodes laid out on their own are pulled to their anchor instead. */
   function anchorForces() {
+    // A strong centre pull squeezes a large graph into an evenly filled disc.
+    const pull = (n: Node) => (n.layoutAnchor ? 0.1 : 0.02);
     api.current?.d3Force(
       "x",
-      forceX<Node>((n) => n.layoutAnchor?.x ?? 0).strength(0.1),
+      forceX<Node>((n) => n.layoutAnchor?.x ?? 0).strength(pull),
     );
     api.current?.d3Force(
       "y",
-      forceY<Node>((n) => n.layoutAnchor?.y ?? 0).strength(0.1),
+      forceY<Node>((n) => n.layoutAnchor?.y ?? 0).strength(pull),
     );
   }
   /** Released pins drift back among their neighbours; in the Force layout every other node stays fixed. */
@@ -1325,7 +1356,10 @@ export function GraphCanvas({
           }
           linkColor={relationshipColor}
           linkWidth={(l) =>
-            (routeSet &&
+            // force-graph draws edges at a fixed screen width; thinning them below
+            // 100% zoom keeps a zoomed-out graph from reading as a tangle of lines.
+            Math.min(1, Math.max(0.4, zoomScale.current)) *
+            ((routeSet &&
               !offRoute(l.entity.id, (l.entity as ViewEntity).memberEdges)) ||
             selected === l.entity.id ||
             selectedSet.has(l.entity.id) ||
@@ -1333,7 +1367,7 @@ export function GraphCanvas({
               selectedSet.has(id),
             )
               ? 2.5
-              : 1.2
+              : 1.2)
           }
           linkCurvature={(l) => {
             const a = l.source as Node,
@@ -1571,9 +1605,13 @@ export function GraphCanvas({
               ? style.color + "22"
               : style.color;
             ctx.fill();
-            ctx.strokeStyle = colors.link;
-            ctx.lineWidth = 1 / scale;
-            ctx.stroke();
+            // Below a few screen pixels the outline and icon only muddy the dot.
+            const tiny = r * scale < 5;
+            if (!tiny) {
+              ctx.strokeStyle = colors.link;
+              ctx.lineWidth = 1 / scale;
+              ctx.stroke();
+            }
             if (n.group?.expanded) {
               ctx.strokeStyle = style.color;
               ctx.lineWidth = 2 / scale;
@@ -1592,27 +1630,31 @@ export function GraphCanvas({
               ctx.strokeStyle = style.color;
               ctx.stroke();
             }
-            const icon = iconFor(style.icon);
-            const [w, h, , , path] = icon.icon;
-            const key = icon.iconName;
-            if (!paths.current.has(key))
-              paths.current.set(
-                key,
-                new Path2D(Array.isArray(path) ? path.join(" ") : path),
-              );
-            const factor =
-              ((n.group?.expanded ? 12 : r) * 1.13) / Math.max(w, h);
-            ctx.translate(x - (w * factor) / 2, y - (h * factor) / 2);
-            ctx.scale(factor, factor);
-            ctx.fillStyle = "#0A0A0D";
-            ctx.fill(paths.current.get(key)!);
-            ctx.restore();
+            if (tiny && !n.group?.expanded) {
+              ctx.restore();
+            } else {
+              const icon = iconFor(style.icon);
+              const [w, h, , , path] = icon.icon;
+              const key = icon.iconName;
+              if (!paths.current.has(key))
+                paths.current.set(
+                  key,
+                  new Path2D(Array.isArray(path) ? path.join(" ") : path),
+                );
+              const factor =
+                ((n.group?.expanded ? 12 : r) * 1.13) / Math.max(w, h);
+              ctx.translate(x - (w * factor) / 2, y - (h * factor) / 2);
+              ctx.scale(factor, factor);
+              ctx.fillStyle = "#0A0A0D";
+              ctx.fill(paths.current.get(key)!);
+              ctx.restore();
+            }
             // Include nodes just offscreen. A side label can occupy the width
             // of 48 subtitle characters at 10px or 28 title characters at the zoomed font size.
             if (
               (scale > 0.55 ||
                 selected === n.id ||
-                (!schema && data.nodes.length < 60)) &&
+                (!schema && labelsAlwaysShown)) &&
               inView(
                 x * scale,
                 y * scale,
