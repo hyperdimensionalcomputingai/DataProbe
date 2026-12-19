@@ -45,7 +45,7 @@ it("draws a lone action as a full ring, with no saved queries item", async () =>
   expect(run).toHaveBeenCalledOnce();
 });
 
-it("closes on leave only when asked, once the pointer is past the ring", async () => {
+it("closes on leave only when asked, once the pointer has been inside the ring and left it", async () => {
   const onClose = vi.fn();
   const ring = (closeOnLeave: boolean) =>
     root.render(
@@ -67,6 +67,9 @@ it("closes on leave only when asked, once the pointer is past the ring", async (
   move(50);
   expect(onClose).not.toHaveBeenCalled();
   await act(async () => ring(true));
+  // The ring moved away before the pointer reached it: moving outside doesn't close it yet.
+  move(50);
+  expect(onClose).not.toHaveBeenCalled();
   move(5);
   expect(onClose).not.toHaveBeenCalled();
   move(50);
