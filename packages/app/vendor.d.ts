@@ -26,6 +26,7 @@ declare module "three" {
   export const SRGBColorSpace: string;
   export const AdditiveBlending: number;
   export const NormalBlending: number;
+  export const DoubleSide: number;
   export class Vector3 {
     x: number;
     y: number;
@@ -71,6 +72,7 @@ declare module "three" {
     depthTest: boolean;
     depthWrite: boolean;
     blending: number;
+    side: number;
     constructor(params?: {
       vertexShader?: string;
       fragmentShader?: string;
@@ -79,8 +81,17 @@ declare module "three" {
       depthTest?: boolean;
       depthWrite?: boolean;
       blending?: number;
+      side?: number;
     });
     dispose(): void;
+  }
+  export class Mesh {
+    geometry: BufferGeometry;
+    material: ShaderMaterial;
+    renderOrder: number;
+    frustumCulled: boolean;
+    visible: boolean;
+    constructor(geometry?: BufferGeometry, material?: ShaderMaterial);
   }
   export class Points {
     geometry: BufferGeometry;

@@ -236,6 +236,11 @@ export function EmbeddingView({
     () => new Set((row?.nearest ?? []).map((n) => n.i)),
     [row],
   );
+  // Spokes join the selection to its neighbours, closest first; none while the next row loads.
+  const spokes = useMemo(
+    () => (row && row.point.i === selected ? row.nearest.map((n) => n.i) : []),
+    [row, selected],
+  );
   const palette = groupPalette[theme];
   const graph = useMemo(() => {
     if (!data) return { nodes: [], links: [] };
@@ -272,6 +277,11 @@ export function EmbeddingView({
     }
     return { nodes, links: [] as object[] };
   }, [data, groups, row]);
+
+  const at = useMemo(
+    () => new Map(graph.nodes.map((n) => [n.id, n])),
+    [graph.nodes],
+  );
 
   const nodes3d = useMemo<Plot3DNode[]>(
     () =>
@@ -569,6 +579,49 @@ export function EmbeddingView({
                         ctx.fill();
                       }
                     }
+                    // Spokes, drawn before the points so they sit underneath: tapered toward each
+                    // neighbour, fading along their length and with the neighbour's rank.
+                    const hub = spokes.length ? at.get(selected!) : undefined;
+                    if (!hub) return;
+                    const [ar, ag, ab] = hexToRgb(tokens.accent).map((c) =>
+                      Math.round(c * 255),
+                    );
+                    const strength = isLight ? 0.5 : 0.46;
+                    spokes.forEach((id, k) => {
+                      const end = at.get(id);
+                      if (!end) return;
+                      const dx = end.x - hub.x,
+                        dy = end.y - hub.y,
+                        len = Math.hypot(dx, dy);
+                      if (len < 1e-6) return;
+                      const rank =
+                        spokes.length > 1 ? k / (spokes.length - 1) : 0;
+                      const alpha = strength * (1 - rank * 0.5);
+                      // Perpendicular half-widths, in graph units for 1.5 and 0.6 screen pixels.
+                      const nx = -dy / len / scale,
+                        ny = dx / len / scale;
+                      const gradient = ctx.createLinearGradient(
+                        hub.x,
+                        hub.y,
+                        end.x,
+                        end.y,
+                      );
+                      gradient.addColorStop(
+                        0,
+                        `rgba(${ar}, ${ag}, ${ab}, ${alpha})`,
+                      );
+                      gradient.addColorStop(
+                        1,
+                        `rgba(${ar}, ${ag}, ${ab}, ${alpha * 0.38})`,
+                      );
+                      ctx.fillStyle = gradient;
+                      ctx.beginPath();
+                      ctx.moveTo(hub.x + nx * 0.75, hub.y + ny * 0.75);
+                      ctx.lineTo(end.x + nx * 0.3, end.y + ny * 0.3);
+                      ctx.lineTo(end.x - nx * 0.3, end.y - ny * 0.3);
+                      ctx.lineTo(hub.x - nx * 0.75, hub.y - ny * 0.75);
+                      ctx.fill();
+                    });
                   }}
                   nodeCanvasObjectMode={() => "replace"}
                   nodeCanvasObject={(n: any, ctx, scale) => {
@@ -859,6 +912,7 @@ export function EmbeddingView({
                   accent={tokens.accent}
                   selected={selected}
                   near={near}
+                  spokes={spokes}
                   onSelect={pick}
                 />
               </Suspense>
