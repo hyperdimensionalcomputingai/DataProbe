@@ -141,7 +141,7 @@ const DARK_HALO_FRAGMENT = /* glsl */ `
     float stateGain = isSelected ? 1.25
       : isHovered ? 0.98
       : isNear ? 0.86
-      : isReceded ? 0.17
+      : isReceded ? 0.1
       : 0.62;
     // Out-of-focus foreground bokeh gets softer so it floats cinematically instead of burning out.
     float dofDim = mix(1.0, 0.58, vCoc);
@@ -225,7 +225,7 @@ const ORB_FRAGMENT = /* glsl */ `
       float sd = length(shadowOffset);
       float shadowAlpha = exp(-pow(max(sd - coreR * 0.72, 0.0), 2.0) * 14.0)
         * smoothstep(1.0, 0.78, sd)
-        * (isReceded ? 0.04 : isSelected ? 0.22 : 0.14)
+        * (isReceded ? 0.0 : isSelected ? 0.22 : 0.14)
         * (1.0 - vDepthNorm * 0.45);
       vec3 shadowCol = mix(vec3(0.18, 0.16, 0.15), vColor * 0.38, 0.25);
 
@@ -279,7 +279,7 @@ const ORB_FRAGMENT = /* glsl */ `
       float aerial = vDepthNorm * (isSelected ? 0.08 : isNear ? 0.18 : 0.42);
       lit = mix(lit, uBgColor, aerial);
 
-      float coreAlpha = sphereMask * (isReceded ? mix(0.32, 0.18, vDepthNorm) : mix(0.98, 0.84, vDepthNorm * 0.5));
+      float coreAlpha = sphereMask * (isReceded ? mix(0.11, 0.06, vDepthNorm) : mix(0.98, 0.84, vDepthNorm * 0.5));
 
       // Composite: shadow -> ring -> glossy sphere core.
       vec3 outCol = shadowCol;
@@ -320,7 +320,7 @@ const ORB_FRAGMENT = /* glsl */ `
       float stateAlpha = isSelected ? 1.0
         : isHovered ? 0.98
         : isNear ? 0.95
-        : isReceded ? 0.24
+        : isReceded ? 0.14
         : 0.90;
       float dofAlpha = mix(1.0, 0.58, vCoc);
 

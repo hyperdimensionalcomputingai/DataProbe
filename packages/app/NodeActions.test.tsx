@@ -44,3 +44,31 @@ it("draws a lone action as a full ring, with no saved queries item", async () =>
   );
   expect(run).toHaveBeenCalledOnce();
 });
+
+it("closes on leave only when asked, once the pointer is past the ring", async () => {
+  const onClose = vi.fn();
+  const ring = (closeOnLeave: boolean) =>
+    root.render(
+      <NodeActions
+        x={0}
+        y={0}
+        title="Ada"
+        actions={[{ id: "explore", label: "Explore", symbol: "◎", run() {} }]}
+        onClose={onClose}
+        closeOnLeave={closeOnLeave}
+      />,
+    );
+  // jsdom gives every box zero size at the origin, so "past the ring" is anything over 8px away.
+  const move = (x: number) =>
+    document.dispatchEvent(
+      new MouseEvent("pointermove", { clientX: x, clientY: 0 }),
+    );
+  await act(async () => ring(false));
+  move(50);
+  expect(onClose).not.toHaveBeenCalled();
+  await act(async () => ring(true));
+  move(5);
+  expect(onClose).not.toHaveBeenCalled();
+  move(50);
+  expect(onClose).toHaveBeenCalledOnce();
+});

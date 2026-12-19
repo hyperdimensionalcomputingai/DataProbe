@@ -659,7 +659,7 @@ export function EmbeddingView({
                           : isNear
                             ? 0.34
                             : isReceded
-                              ? 0.08
+                              ? 0.05
                               : 0.24;
                       if (!dense || !isReceded) {
                         const halo = ctx.createRadialGradient(
@@ -694,7 +694,7 @@ export function EmbeddingView({
                         r,
                       );
                       const coreAlpha = isReceded
-                        ? 0.28
+                        ? 0.16
                         : isSelected
                           ? 1
                           : 0.95;
@@ -797,7 +797,7 @@ export function EmbeddingView({
                       }
 
                       // 3-point studio sphere gradient.
-                      const alpha = isReceded ? 0.34 : 0.98;
+                      const alpha = isReceded ? 0.15 : 0.98;
                       const grad = ctx.createRadialGradient(
                         n.x - r * 0.34,
                         n.y - r * 0.34,
@@ -971,6 +971,7 @@ export function EmbeddingView({
                 },
               ]}
               onClose={() => setMenu(undefined)}
+              closeOnLeave
             />
           </div>
         )}
