@@ -2464,7 +2464,7 @@ dependencies = [
 
 [[package]]
 name = "dataprobe-core"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "arrow",
@@ -2485,7 +2485,7 @@ dependencies = [
 
 [[package]]
 name = "dataprobe-desktop"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "dataprobe-core",
@@ -2500,7 +2500,7 @@ dependencies = [
 
 [[package]]
 name = "dataprobe-server"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "axum",

@@ -129,7 +129,7 @@ import { InfoTip } from "./InfoTip";
 import { usePopupDismissal } from "./popups";
 import { isCapitalised, sortByCase } from "./sidebar-lists";
 
-const APP_VERSION = "0.1.0";
+const APP_VERSION = "0.2.0";
 // Each node is one read-only query; a run expands at most this many, and running again continues.
 const EXPAND_ALL_LIMIT = 25;
 

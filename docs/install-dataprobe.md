@@ -3,7 +3,7 @@
 Download the installer for your computer from the
 [latest DataProbe release](https://github.com/hyperdimensionalcomputingai/DataProbe/releases/latest).
 Each file name includes the version, so you can tell which build you have, for example
-`DataProbe-0.1.0-macos-arm64.dmg`.
+`DataProbe-0.2.0-macos-arm64.dmg`.
 
 | Computer | Download | Install |
 | --- | --- | --- |
