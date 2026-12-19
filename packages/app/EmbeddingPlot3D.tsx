@@ -11,7 +11,12 @@ import {
 } from "react";
 import * as THREE from "three";
 import { OrbitControls } from "three/examples/jsm/controls/OrbitControls.js";
-import { hexToRgb, pointScaleForCount } from "./embeddings";
+import {
+  hexToRgb,
+  MAX_NAMES,
+  nameAlpha,
+  pointScaleForCount,
+} from "./embeddings";
 
 export interface Plot3DNode {
   id: number;
@@ -1214,11 +1219,13 @@ const EmbeddingPlot3D = forwardRef<EmbeddingPlot3DHandle, Props>(
         if (Math.abs(targetReveal - stationaryReveal) < 0.01)
           stationaryReveal = targetReveal;
 
-        const zoomRatio = cloudFitDist / Math.max(focalDist, 1);
-        const zoomReveal = Math.min(Math.max((zoomRatio - 1.45) / 0.4, 0), 1);
         const sel = selectedRef.current;
         const nearSet = nearRef.current;
         const hasSelection = sel !== undefined;
+        const zoomReveal = nameAlpha(
+          cloudFitDist / Math.max(focalDist, 1),
+          hasSelection,
+        );
 
         if (
           list.length === 0 ||
@@ -1277,7 +1284,7 @@ const EmbeddingPlot3D = forwardRef<EmbeddingPlot3DHandle, Props>(
             ? 1
             : isNear
               ? 0.94 * depthFade
-              : zoomReveal * (hasSelection ? 0.52 : 0.86) * depthFade;
+              : zoomReveal * depthFade;
           const alpha = baseAlpha * stationaryReveal;
           if (alpha < 0.04) continue;
 
@@ -1311,7 +1318,6 @@ const EmbeddingPlot3D = forwardRef<EmbeddingPlot3DHandle, Props>(
         const mutedRgb = isLight ? "90, 88, 100" : "168, 168, 182";
 
         const placed: { x1: number; y1: number; x2: number; y2: number }[] = [];
-        const MAX_LABELS = 48;
 
         labelCtx.textAlign = "center";
         labelCtx.textBaseline = "top";
@@ -1319,7 +1325,7 @@ const EmbeddingPlot3D = forwardRef<EmbeddingPlot3DHandle, Props>(
 
         for (
           let i = 0;
-          i < candidates.length && placed.length < MAX_LABELS;
+          i < candidates.length && placed.length < MAX_NAMES;
           i++
         ) {
           const c = candidates[i];

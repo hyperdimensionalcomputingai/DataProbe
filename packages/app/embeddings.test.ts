@@ -3,6 +3,7 @@ import {
   embeddingColumns,
   groupPalette,
   hexToRgb,
+  nameAlpha,
   pointScaleForCount,
 } from "./embeddings";
 import type { Field, Source } from "./types";
@@ -88,4 +89,12 @@ describe("3D embedding helpers", () => {
     expect(new Set(groupPalette.light).size).toBe(8);
     expect(new Set(groupPalette.dark).size).toBe(8);
   });
+});
+
+it("names other points only once zoomed in past the fitted view, dimmer with a selection", () => {
+  expect(nameAlpha(1, false)).toBe(0);
+  expect(nameAlpha(1.45, false)).toBe(0);
+  expect(nameAlpha(1.65, false)).toBeCloseTo(0.43);
+  expect(nameAlpha(3, false)).toBeCloseTo(0.86);
+  expect(nameAlpha(3, true)).toBeCloseTo(0.52);
 });

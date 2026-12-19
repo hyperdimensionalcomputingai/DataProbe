@@ -91,3 +91,13 @@ export function pointScaleForCount(count: number): number {
   const clamped = Math.max(count, 16);
   return Math.max(0.42, Math.min(1.45, Math.pow(75 / clamped, 0.25)));
 }
+
+/** Both viewers name at most this many points at once. */
+export const MAX_NAMES = 48;
+/** How strongly an ordinary point is named, from 0 (not at all) to 0.86, given the zoom over the fitted
+ * view: names fade in from 1.45× to 1.85× the fit, and are dimmer while a point is selected. The selection
+ * and its neighbours are always named. */
+export function nameAlpha(zoomOverFit: number, hasSelection: boolean) {
+  const reveal = Math.min(Math.max((zoomOverFit - 1.45) / 0.4, 0), 1);
+  return reveal * (hasSelection ? 0.52 : 0.86);
+}

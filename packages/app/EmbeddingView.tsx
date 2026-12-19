@@ -20,6 +20,8 @@ import {
   groupPalette,
   hexToRgb,
   pointScaleForCount,
+  MAX_NAMES,
+  nameAlpha,
 } from "./embeddings";
 import type { Entity, Source } from "./types";
 import { escapeText } from "./local-work";
@@ -82,7 +84,6 @@ type Groups = {
 };
 
 const EXTENT = 100; // drawn coordinates are scaled so the farthest point sits this far out
-const LABEL_ZOOM = 2.5; // in 2D, points are named once zoomed in this far, where their names fit; the selection always is
 const number = (n: number) => n.toLocaleString();
 
 const rgba = ([r, g, b]: [number, number, number], a: number) =>
@@ -291,6 +292,15 @@ export function EmbeddingView({
     () => new Map(graph.nodes.map((n) => [n.id, n])),
     [graph.nodes],
   );
+  // The points' extent in graph units, for the zoom that Fit (zoomToFit with 36px padding) lands on.
+  const extent = useMemo(() => {
+    const xs = graph.nodes.map((n) => n.x),
+      ys = graph.nodes.map((n) => n.y);
+    return {
+      width: Math.max(Math.max(...xs) - Math.min(...xs), 1e-9),
+      height: Math.max(Math.max(...ys) - Math.min(...ys), 1e-9),
+    };
+  }, [graph.nodes]);
 
   const nodes3d = useMemo<Plot3DNode[]>(
     () =>
@@ -857,13 +867,23 @@ export function EmbeddingView({
                     const px = m.a / scale; // canvas pixels per CSS pixel
                     const rank = (id: number) =>
                       id === selected ? 0 : near.has(id) ? 1 : 2;
+                    // Other points are named by zoom over the fitted view, with the same rule as 3D.
+                    const fitted = Math.min(
+                      (size.width - 72) / extent.width,
+                      (size.height - 72) / extent.height,
+                    );
+                    const others = nameAlpha(
+                      scale / fitted,
+                      selected !== undefined,
+                    );
                     const placed: number[][] = [];
                     for (const n of [...graph.nodes].sort(
                       (a, b) => rank(a.id) - rank(b.id),
                     )) {
+                      if (placed.length >= MAX_NAMES) break;
                       const isSel = n.id === selected;
                       const named = isSel || near.has(n.id);
-                      if (!named && scale < LABEL_ZOOM) continue;
+                      if (!named && others < 0.01) continue;
                       const r = radius2d(n.id);
                       const fontSize = (isSel ? 12 : named ? 11 : 10) / scale;
                       ctx.font = `${isSel ? "600 " : ""}${fontSize}px system-ui, sans-serif`;
@@ -890,10 +910,12 @@ export function EmbeddingView({
                       ctx.lineWidth = 3 / scale;
                       ctx.lineJoin = "round";
                       ctx.strokeStyle = strokeCol;
+                      ctx.globalAlpha = named ? 1 : others;
                       ctx.strokeText(n.name, n.x, y);
                       ctx.fillStyle = named ? labelMain : labelMuted;
                       ctx.fillText(n.name, n.x, y);
                     }
+                    ctx.globalAlpha = 1;
                   }}
                 />
               </div>
