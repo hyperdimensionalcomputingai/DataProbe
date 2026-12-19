@@ -83,7 +83,10 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
-      - name: Tag the new version and start the release build
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.12'
+      - name: Tag the new version, start the release build and publish its notes
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -98,3 +101,6 @@ jobs:
           git push origin "$tag"
           # Tags pushed with GITHUB_TOKEN start no workflows, so start the release build directly.
           gh workflow run desktop-build.yml --ref "$tag" -f mode=release
+          # The release page and its notes go up now, as a prerelease; the build attaches the
+          # installers and makes it the latest release.
+          python scripts/desktop_release.py announce --tag "$tag"

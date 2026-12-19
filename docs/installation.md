@@ -95,6 +95,11 @@ per native target and reuses dependency caches for later builds.
   publishes a prerelease instead, which never becomes the latest release.
 - Manual `mode=release` must also run on that matching tag. Existing release assets
   are never overwritten. A failed platform prevents publication.
+- When the **Version Bump** workflow tags a release, it publishes the release page at
+  once with its notes: the changes since the previous release. The page stays a
+  prerelease while the installers build, so the latest release always has installers.
+  The tag build then attaches them and makes it the latest release. If a platform fails,
+  the page stays a prerelease without installers until a rerun succeeds.
 
 Every successful build writes a summary with its downloads to the workflow run. Weekly
 and manual dry runs keep their installers as workflow artifacts for 30 days; tag builds
@@ -102,10 +107,10 @@ publish them as a GitHub Release with `SHA256SUMS.txt` and `build-info.json`. No
 commits to `main` or opens a pull request.
 
 The **Version Bump** workflow runs Mondays at 08:00 UTC (or by hand). If any pull
-request merged into `main` in the past week, it opens (or refreshes) one PR from
+request merged into `main` since the last release, it opens (or refreshes) one PR from
 `release/version-bump` that moves every version string to the next minor release, such
-as 0.1.0 to 0.2.0, and lists the changes since the last tag. With no merges that week,
-no PR appears. Merging it tags `vX.Y.Z` on `main` and starts the release build, which
+as 0.1.0 to 0.2.0, and lists the changes since the last tag. With no merges since the
+last release, no PR appears. Merging it tags `vX.Y.Z` on `main` and starts the release build, which
 publishes the installers. GitHub starts no checks on a PR opened by its own token, so
 the workflow runs the release metadata checks itself before pushing.
 

@@ -1,5 +1,7 @@
 # DataProbe
 
+[![Latest release](https://img.shields.io/github/v/release/hyperdimensionalcomputingai/DataProbe?label=latest%20release)](https://github.com/hyperdimensionalcomputingai/DataProbe/releases/latest)
+
 DataProbe is an interactive desktop app for exploring high-dimensional data (embeddings or hypervectors) and connected data (graphs) over Lance datasets. For graph traversal, it runs read-only Cypher on [lance-csr](https://lance-csr.hdclabs.ai/), the same engine you use from Python and Rust, so queries you build in DataProbe carry over to your code.
 
 For vectors, DataProbe picks up any column that stores a fixed-size list of at least 8 floats and plots it in 3D on its first three principal components (PCA). Text embeddings and hypervectors appear as point clouds in the same app as the graph they belong to. Select a point to list its nearest neighbours by cosine similarity, and inspect its record's properties.

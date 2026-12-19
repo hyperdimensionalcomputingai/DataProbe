@@ -44,10 +44,18 @@ class ReleaseTests(unittest.TestCase):
     def test_release_notes_are_public(self):
         records=[{'target':t,'platform':label,'commit':'a'*40,'version':'0.1.0',
                   'files':[{'name':asset_name('DataProbe','0.1.0',t,'.dmg')}]} for t,(label,*_) in TARGETS.items()]
-        notes=release_notes(records)
+        notes=release_notes('0.1.0',['- feat: a change (#1)'],records)
         self.assertIn('DataProbe-0.1.0-macos-arm64.dmg',notes)
+        self.assertIn("## What's changed\n\n- feat: a change (#1)",notes)
         self.assertNotIn('internal',notes.lower())
         self.assertIn('https://dataprobe.hdclabs.ai/install-dataprobe/',notes)
+
+    def test_notes_published_before_the_build_say_installers_are_coming(self):
+        notes=release_notes('0.2.0',['- fix: a change (#2)'])
+        self.assertIn('- fix: a change (#2)',notes)
+        self.assertIn('installers are building',notes)
+        self.assertNotIn('SHA256SUMS',notes)
+        self.assertNotIn("What's changed",release_notes('0.1.0',[]))
 
 
 if __name__=='__main__': unittest.main()

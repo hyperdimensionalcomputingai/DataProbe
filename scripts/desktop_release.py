@@ -249,14 +249,31 @@ def render(records, artifact_urls, release_url=None):
     return '\n'.join(lines)
 
 
-def release_notes(records):
-    """Public notes for the GitHub Release page; absolute links, since they render outside the repository."""
-    first = records[0]
-    lines = [f"DataProbe {first['version']} desktop installers, built from `{first['commit']}`.", '',
-             '| Platform | Download |', '|---|---|']
-    for record in sorted(records, key=lambda r:r['platform']):
-        lines.append(f"| {record['platform']} | {', '.join('`'+f['name']+'`' for f in record['files'])} |")
-    lines += ['', 'Compare your download with its line in `SHA256SUMS.txt`. Checksums detect changed downloads; they do not verify the publisher.', '',
+def changes(tag):
+    """The release's commit titles as Markdown list lines, back to the previous final release; none for the first."""
+    previous = subprocess.run(['git','describe','--tags','--abbrev=0','--match','v*','--exclude','*-rc.*',f'{tag}^'],
+                              cwd=ROOT,capture_output=True,text=True)
+    if previous.returncode: return []
+    # The version bump commit is the release itself, not a change in it.
+    return run(['git','log','--format=- %s','--invert-grep','--grep=^chore: bump version to v',f'{previous.stdout.strip()}..{tag}'],
+               capture_output=True,text=True).stdout.splitlines()
+
+
+def release_notes(version, change_lines, records=None):
+    """Public notes for the GitHub Release page; absolute links, since they render outside the repository.
+    Without build records the installers are still building, so the notes say so in place of the download table."""
+    lines = ["## What's changed", '', *change_lines, ''] if change_lines else []
+    lines += ['## Downloads', '']
+    if records is None:
+        lines += [f'The DataProbe {version} desktop installers are building. They appear here once the macOS, Windows and '
+                  'Linux builds all pass, usually within two hours.', '']
+    else:
+        lines += [f"DataProbe {version} desktop installers, built from `{records[0]['commit']}`.", '',
+                  '| Platform | Download |', '|---|---|']
+        for record in sorted(records, key=lambda r:r['platform']):
+            lines.append(f"| {record['platform']} | {', '.join('`'+f['name']+'`' for f in record['files'])} |")
+        lines += ['', 'Compare your download with its line in `SHA256SUMS.txt`. Checksums detect changed downloads; they do not verify the publisher.', '']
+    lines += [
               'The installers are not publisher-signed yet: macOS builds are ad-hoc signed and not notarized, and Windows installers are unsigned. '
               'The installation guide explains how to open DataProbe the first time.', '',
               '[Installation guide](https://dataprobe.hdclabs.ai/install-dataprobe/)', '']
@@ -277,13 +294,14 @@ def summarize(directory, publish=False):
         assert all(r['mode']=='release' for r in records)
         notes = ROOT/'.runtime/desktop-release-notes.md'
         notes.parent.mkdir(exist_ok=True)
-        notes.write_text(release_notes(records))
-        # Published releases are immutable; a maintainer must resolve an existing tag/draft.
-        existing = subprocess.run(['gh','release','view',tag,'--repo',repo],capture_output=True)
-        assert existing.returncode != 0, 'Release already exists; do not overwrite installer assets'
-        # A release candidate is a prerelease, so it never becomes the latest release.
-        run(['gh','release','create',tag,'--repo',repo,'--verify-tag','--draft',*(['--prerelease'] if prerelease else []),
-             '--title',f"{records[0]['product']} {tag.removeprefix('v')}",'--notes-file',notes])
+        notes.write_text(release_notes(records[0]['version'], changes(tag), records))
+        # `announce` may already have published the page and its notes; installers are never overwritten.
+        existing = subprocess.run(['gh','release','view',tag,'--repo',repo,'--json','assets'],capture_output=True,text=True)
+        if existing.returncode == 0:
+            assert not json.loads(existing.stdout)['assets'], 'Release already has installers; do not overwrite installer assets'
+        else:
+            run(['gh','release','create',tag,'--repo',repo,'--verify-tag','--draft',*(['--prerelease'] if prerelease else []),
+                 '--title',f"{records[0]['product']} {tag.removeprefix('v')}",'--notes-file',notes])
         paths = []
         for record in records:
             for file in record['files']:
@@ -295,7 +313,9 @@ def summarize(directory, publish=False):
         manifest = notes.with_name('build-info.json')
         manifest.write_text(json.dumps(records,indent=2)+'\n')
         run(['gh','release','upload',tag,'--repo',repo,*paths,checksums,manifest])
-        run(['gh','release','edit',tag,'--repo',repo,'--draft=false'])
+        # A release candidate stays a prerelease, so it never becomes the latest release.
+        run(['gh','release','edit',tag,'--repo',repo,'--draft=false','--notes-file',notes,
+             f'--prerelease={str(prerelease).lower()}',*([] if prerelease else ['--latest'])])
         release_url = f'https://github.com/{repo}/releases/tag/{tag}'
         text = render(records, urls, release_url)
     summary = os.environ.get('GITHUB_STEP_SUMMARY')
@@ -303,18 +323,32 @@ def summarize(directory, publish=False):
         with Path(summary).open('a') as stream: stream.write(text)
 
 
+def announce(tag):
+    """Publish the release page and its notes as soon as the tag exists; `summarize --publish` attaches the installers.
+    It stays a prerelease until then, so the latest release, and the README's link to it, always has installers."""
+    config, _, version = metadata()
+    tag, _ = release_tag(f'refs/tags/{tag}', version)
+    notes = ROOT/'.runtime/desktop-release-notes.md'
+    notes.parent.mkdir(exist_ok=True)
+    notes.write_text(release_notes(version, changes(tag)))
+    run(['gh','release','create',tag,'--repo',os.environ['GITHUB_REPOSITORY'],'--verify-tag','--prerelease',
+         '--title',f"{config['productName']} {version}",'--notes-file',notes])
+
+
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument('command', choices=['check','bump','prepare','build','summarize'])
+    parser.add_argument('command', choices=['check','bump','prepare','build','announce','summarize'])
     parser.add_argument('--target', choices=TARGETS)
     parser.add_argument('--mode', choices=['check','dry_run','release'],default='dry_run')
     parser.add_argument('--artifacts', default='.runtime/downloaded-desktop')
     parser.add_argument('--publish', action='store_true')
+    parser.add_argument('--tag', help='announce: the release tag, such as v0.2.0')
     args = parser.parse_args()
     if args.command=='check': metadata()
     elif args.command=='bump': print(bump())
     elif args.command=='prepare': prepare()
     elif args.command=='build': build(args.target,args.mode)
+    elif args.command=='announce': announce(args.tag)
     else: summarize(args.artifacts,args.publish)
 
 
