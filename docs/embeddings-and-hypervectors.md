@@ -45,7 +45,8 @@ Open **Embeddings** from the left sidebar to project a vector column and explore
 </figure>
 
 Click **3D** in the toolbar to switch to the interactive 3D orbit view. Drag to rotate the cloud around all
-three principal components, scroll to zoom, right-drag to pan, and click **Fit** to re-center the camera.
+three principal components, scroll to zoom, and right-drag to pan. The buttons at the bottom right of the plot fit
+the points in view and zoom in or out, in both 2D and 3D.
 
 <figure class="dp-shot" markdown>
 ![DataProbe Embeddings 3D view projecting people.embedding in 3D orbit mode with perspective depth and cosine nearest neighbours for Mary Jackson](assets/screenshots/embeddings-3d.png)

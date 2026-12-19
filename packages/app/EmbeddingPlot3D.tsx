@@ -1,7 +1,7 @@
 // Depth-aware Three.js renderer for the 3D PCA embedding viewer.
 // Dark mode draws incandescent jewel orbs with soft radial bloom and focal-plane bokeh;
 // light mode draws studio-lit translucent 3D spheres with specular highlights, aerial perspective,
-// and subtle elevation shadows. Both modes share a dotted polar floor plane and gentle default orbit.
+// and subtle elevation shadows. Both modes share a dotted ground ring pinned to the bottom of the view and gentle default orbit.
 import {
   forwardRef,
   useEffect,
@@ -25,6 +25,8 @@ export interface Plot3DNode {
 
 export interface EmbeddingPlot3DHandle {
   fit: () => void;
+  /** Moves the camera toward (factor > 1) or away from what it orbits. */
+  zoom: (factor: number) => void;
   /** Where a point is drawn, in pixels from the stage's top left; null when it isn't in view. */
   screenPosition: (nodeId: number) => { x: number; y: number } | null;
 }
@@ -66,42 +68,6 @@ const STATE_SELECTED = 2;
 const STATE_HOVERED = 3;
 
 const SORT_BUCKETS = 256;
-
-const FLOOR_VERTEX = /* glsl */ `
-  attribute float aAlpha;
-  uniform float uPixelRatio;
-  uniform float uPointSize;
-  varying float vAlpha;
-  varying float vDist;
-
-  void main() {
-    vec4 mv = modelViewMatrix * vec4(position, 1.0);
-    float dist = max(-mv.z, 1.0);
-    vAlpha = aAlpha;
-    vDist = dist;
-    gl_Position = projectionMatrix * mv;
-    gl_PointSize = clamp(uPointSize * uPixelRatio * (260.0 / dist), 1.1 * uPixelRatio, 4.5 * uPixelRatio);
-  }
-`;
-
-const FLOOR_FRAGMENT = /* glsl */ `
-  uniform vec3 uColor;
-  uniform float uOpacity;
-  uniform float uFarFade;
-  varying float vAlpha;
-  varying float vDist;
-
-  void main() {
-    vec2 p = (gl_PointCoord - 0.5) * 2.0;
-    float r = length(p);
-    if (r > 1.0) discard;
-    float dotMask = smoothstep(1.0, 0.25, r);
-    float distFade = exp(-vDist * uFarFade);
-    float alpha = dotMask * vAlpha * uOpacity * distFade;
-    if (alpha < 0.004) discard;
-    gl_FragColor = vec4(uColor, alpha);
-  }
-`;
 
 const DARK_HALO_VERTEX = /* glsl */ `
   attribute vec3 aColor;
@@ -368,61 +334,10 @@ function easeOutCubic(t: number): number {
   return 1 - Math.pow(1 - t, 3);
 }
 
-function buildPolarFloorGeometry(
-  centerX: number,
-  floorY: number,
-  centerZ: number,
-  radius: number,
-): THREE.BufferGeometry {
-  const positions: number[] = [];
-  const alphas: number[] = [];
-
-  const rings = 5;
-  for (let r = 1; r <= rings; r++) {
-    const frac = r / rings;
-    const ringRadius = radius * frac;
-    const count = Math.round(36 + r * 24);
-    const ringAlpha = (1 - frac * 0.72) * 0.9;
-    for (let k = 0; k < count; k++) {
-      const angle = (k / count) * Math.PI * 2;
-      positions.push(
-        centerX + Math.cos(angle) * ringRadius,
-        floorY,
-        centerZ + Math.sin(angle) * ringRadius,
-      );
-      alphas.push(ringAlpha);
-    }
-  }
-
-  // Subtle cross-axis reference dots along the floor plane for orientation while orbiting.
-  const spokes = 4;
-  const stepsPerSpoke = 16;
-  for (let s = 0; s < spokes; s++) {
-    const angle = (s / spokes) * Math.PI * 2;
-    const cos = Math.cos(angle);
-    const sin = Math.sin(angle);
-    for (let step = 1; step <= stepsPerSpoke; step++) {
-      const frac = step / stepsPerSpoke;
-      positions.push(
-        centerX + cos * radius * frac,
-        floorY,
-        centerZ + sin * radius * frac,
-      );
-      alphas.push((1 - frac * 0.78) * 0.55);
-    }
-  }
-
-  const geo = new THREE.BufferGeometry();
-  geo.setAttribute(
-    "position",
-    new THREE.BufferAttribute(new Float32Array(positions), 3),
-  );
-  geo.setAttribute(
-    "aAlpha",
-    new THREE.BufferAttribute(new Float32Array(alphas), 1),
-  );
-  return geo;
-}
+// The ground ring stays a fixed size at the bottom of the view; only the camera's tilt and heading move it.
+const HORIZON_RINGS = [1, 2, 3, 4];
+const horizonRadius = (w: number, h: number) =>
+  Math.max(Math.min(w * 0.42, h * 0.5, 340), 40);
 
 const EmbeddingPlot3D = forwardRef<EmbeddingPlot3DHandle, Props>(
   function EmbeddingPlot3D(
@@ -453,8 +368,10 @@ const EmbeddingPlot3D = forwardRef<EmbeddingPlot3DHandle, Props>(
     rotatingRef.current = rotating;
 
     const hoveredIdxRef = useRef<number>(-1);
+    const horizonRef = useRef<SVGGElement>(null);
     const sceneApiRef = useRef<{
       fit: (animate: boolean) => void;
+      zoom: (factor: number) => void;
       focusNode: (nodeId: number) => void;
       screenPosition: EmbeddingPlot3DHandle["screenPosition"];
       syncVisualState: () => void;
@@ -467,6 +384,7 @@ const EmbeddingPlot3D = forwardRef<EmbeddingPlot3DHandle, Props>(
       ref,
       () => ({
         fit: () => sceneApiRef.current?.fit(true),
+        zoom: (factor) => sceneApiRef.current?.zoom(factor),
         screenPosition: (nodeId) =>
           sceneApiRef.current?.screenPosition(nodeId) ?? null,
       }),
@@ -538,28 +456,10 @@ const EmbeddingPlot3D = forwardRef<EmbeddingPlot3DHandle, Props>(
         userDragging = false;
       });
 
-      // Cloud bounds tracked for camera fit, floor placement, and depth uniforms.
+      // Cloud bounds tracked for camera fit and depth uniforms.
       let cloudCenter = new THREE.Vector3(0, 0, 0);
       let cloudRadius = 100;
       let cloudFitDist = 320;
-      let floorPoints: THREE.Points | null = null;
-
-      const floorMaterial = new THREE.ShaderMaterial({
-        vertexShader: FLOOR_VERTEX,
-        fragmentShader: FLOOR_FRAGMENT,
-        uniforms: {
-          uPixelRatio: { value: dpr },
-          uPointSize: { value: 2.3 },
-          uColor: { value: new THREE.Color("#9db8e0") },
-          uOpacity: { value: 0.24 },
-          uFarFade: { value: 0.0016 },
-        },
-        transparent: true,
-        depthWrite: false,
-        depthTest: true,
-        blending: THREE.NormalBlending,
-      });
-
       const geometry = new THREE.BufferGeometry();
       const haloMaterial = new THREE.ShaderMaterial({
         vertexShader: DARK_HALO_VERTEX,
@@ -662,6 +562,27 @@ const EmbeddingPlot3D = forwardRef<EmbeddingPlot3DHandle, Props>(
         };
       };
 
+      const zoom = (factor: number) => {
+        // Zoom from where an unfinished move ends, so quick repeated clicks add up.
+        const target = (cameraGoal?.endTarget ?? controls.target).clone();
+        const offset = (cameraGoal?.endPos ?? camera.position)
+          .clone()
+          .sub(target);
+        const dist = Math.min(
+          Math.max(offset.length() / factor, controls.minDistance),
+          controls.maxDistance,
+        );
+        offset.normalize().multiplyScalar(dist);
+        cameraGoal = {
+          startPos: camera.position.clone(),
+          endPos: target.clone().add(offset),
+          startTarget: controls.target.clone(),
+          endTarget: target,
+          startTime: performance.now(),
+          duration: prefersReducedMotion ? 1 : 200,
+        };
+      };
+
       const focusNode = (nodeId: number) => {
         const list = nodesRef.current;
         const target = list.find((n) => n.id === nodeId);
@@ -713,11 +634,6 @@ const EmbeddingPlot3D = forwardRef<EmbeddingPlot3DHandle, Props>(
           accentRef.current || "#f2b088",
         );
         haloPoints.visible = !isLight;
-
-        (floorMaterial.uniforms.uColor.value as THREE.Color).set(
-          isLight ? "#7a7368" : "#9db8e0",
-        );
-        floorMaterial.uniforms.uOpacity.value = isLight ? 0.42 : 0.4;
       };
 
       const syncVisualState = () => {
@@ -781,7 +697,6 @@ const EmbeddingPlot3D = forwardRef<EmbeddingPlot3DHandle, Props>(
         let sumX = 0;
         let sumY = 0;
         let sumZ = 0;
-        let minY = Infinity;
         for (let i = 0; i < count; i++) {
           const n = list[i];
           positions[i * 3] = n.x;
@@ -791,7 +706,6 @@ const EmbeddingPlot3D = forwardRef<EmbeddingPlot3DHandle, Props>(
           sumX += n.x;
           sumY += n.y;
           sumZ += n.z;
-          if (n.y < minY) minY = n.y;
         }
 
         const cx = count > 0 ? sumX / count : 0;
@@ -828,25 +742,6 @@ const EmbeddingPlot3D = forwardRef<EmbeddingPlot3DHandle, Props>(
         geometry.setAttribute("aState", new THREE.BufferAttribute(states, 1));
         geometry.setIndex(new THREE.BufferAttribute(sortedIndices, 1));
         geometry.computeBoundingSphere();
-
-        // Rebuild the subtle concentric polar floor beneath the cloud.
-        if (floorPoints) {
-          scene.remove(floorPoints);
-          floorPoints.geometry.dispose();
-        }
-        const floorY =
-          (Number.isFinite(minY) ? minY : -cloudRadius) -
-          Math.max(cloudRadius * 0.22, 16);
-        const floorGeo = buildPolarFloorGeometry(
-          cx,
-          floorY,
-          cz,
-          Math.max(cloudRadius * 1.48, 105),
-        );
-        floorPoints = new THREE.Points(floorGeo, floorMaterial);
-        floorPoints.renderOrder = 0;
-        floorPoints.frustumCulled = false;
-        scene.add(floorPoints);
 
         syncVisualState();
         if (!initialFramed && count > 0) {
@@ -1085,6 +980,7 @@ const EmbeddingPlot3D = forwardRef<EmbeddingPlot3DHandle, Props>(
 
       sceneApiRef.current = {
         fit,
+        zoom,
         focusNode,
         screenPosition,
         syncVisualState,
@@ -1299,8 +1195,18 @@ const EmbeddingPlot3D = forwardRef<EmbeddingPlot3DHandle, Props>(
         orbMaterial.uniforms.uNearDist.value = nearDist;
         orbMaterial.uniforms.uFarDist.value = farDist;
 
-        floorMaterial.uniforms.uFarFade.value =
-          0.24 / Math.max(cloudFitDist, 60);
+        // Tilt and turn the ground ring with the camera: it reads as the floor seen from where the camera is.
+        if (horizonRef.current) {
+          const off = camera.position.clone().sub(controls.target);
+          const tilt = off.y / Math.max(off.length(), 1e-6);
+          const squash = Math.sign(tilt || 1) * Math.max(Math.abs(tilt), 0.04);
+          const heading = (Math.atan2(off.x, off.z) * 180) / Math.PI;
+          const r = horizonRadius(viewWidth, viewHeight);
+          horizonRef.current.setAttribute(
+            "transform",
+            `translate(${viewWidth / 2} ${viewHeight - 22 - r * Math.abs(squash)}) scale(1 ${squash}) rotate(${heading})`,
+          );
+        }
 
         sortBackToFront();
         renderer.render(scene, camera);
@@ -1328,8 +1234,6 @@ const EmbeddingPlot3D = forwardRef<EmbeddingPlot3DHandle, Props>(
         geometry.dispose();
         haloMaterial.dispose();
         orbMaterial.dispose();
-        floorMaterial.dispose();
-        if (floorPoints) floorPoints.geometry.dispose();
         renderer.dispose();
         renderer.domElement.remove();
         labelCanvas.remove();
@@ -1378,12 +1282,28 @@ const EmbeddingPlot3D = forwardRef<EmbeddingPlot3DHandle, Props>(
         }
       : undefined;
 
+    const horizonR = horizonRadius(width, height);
     return (
       <div
         ref={hostRef}
         className={`embedding-3d-stage embedding-3d-${theme}`}
         style={{ width, height }}
       >
+        <svg className="embedding-3d-horizon" aria-hidden="true">
+          <g ref={horizonRef}>
+            {HORIZON_RINGS.map((ring) => (
+              <circle
+                key={ring}
+                r={(horizonR * ring) / HORIZON_RINGS.length}
+                opacity={1 - (ring / HORIZON_RINGS.length) * 0.55}
+              />
+            ))}
+            <path
+              d={`M${-horizonR} 0H${horizonR}M0 ${-horizonR}V${horizonR}`}
+              opacity={0.55}
+            />
+          </g>
+        </svg>
         {hoverTip && (
           <div className="embedding-3d-tooltip" style={tipStyle} role="tooltip">
             <span

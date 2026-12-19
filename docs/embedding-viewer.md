@@ -175,8 +175,8 @@ DataProbe lets you pick any scalar column and colours every value of it:
   `embeddingColumns` finds, if any.
 - **View:** `view` gains `"embeddings"`, rendered by a new `EmbeddingView.tsx`:
   the plot on the left and an inspector on the right.
-- **Plot controls:** **Column** picker (greyed out with a single embedding column), Fit, 2D/3D, Colour by,
-  then the status line.
+- **Plot controls:** **Column** picker (greyed out with a single embedding column), 2D/3D, Colour by,
+  then the status line. Fit, zoom in and zoom out sit on the plot, as in the graph view.
 - **Inspector:** before anything is selected, it shows the table, column, dimension and sample note.
   After a selection, a mapped node table offers **Properties**, which opens the app's own inspector on the
   entity, and **Show in graph**, which reads the node through `inspect`, adds it to the graph, switches

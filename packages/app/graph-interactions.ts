@@ -301,3 +301,36 @@ export function checkVisual(source: Source, value: VisualSettings) {
   }
   return value;
 }
+
+interface Pannable {
+  centerAt(): { x: number; y: number } | undefined;
+  centerAt(x: number, y: number): unknown;
+  zoom(): number;
+}
+/** Pans a force-graph canvas while the right button is held, as the 3D view's orbit controls do.
+ * force-graph's own pan listens to the left button only. A right-click without moving still opens menus. */
+export function panOnRightDrag(
+  event: { button: number; clientX: number; clientY: number; target: unknown },
+  graph: Pannable | null | undefined,
+) {
+  // Only the canvas pans; buttons and menus drawn over it keep their own right-click.
+  const onCanvas = event.target instanceof HTMLCanvasElement;
+  const start = event.button === 2 && onCanvas ? graph?.centerAt() : undefined;
+  if (!graph || !start) return;
+  const k = graph.zoom();
+  const move = (e: PointerEvent) =>
+    graph.centerAt(
+      start.x - (e.clientX - event.clientX) / k,
+      start.y - (e.clientY - event.clientY) / k,
+    );
+  const end = () => {
+    window.removeEventListener("pointermove", move, true);
+    window.removeEventListener("pointerup", end, true);
+    window.removeEventListener("pointercancel", end, true);
+  };
+  // Capture runs before force-graph's own move listener. Each centerAt ends a zoom gesture, which clears
+  // force-graph's drag flag; its listener then sets the flag again, so releasing doesn't count as a click.
+  window.addEventListener("pointermove", move, true);
+  window.addEventListener("pointerup", end, true);
+  window.addEventListener("pointercancel", end, true);
+}

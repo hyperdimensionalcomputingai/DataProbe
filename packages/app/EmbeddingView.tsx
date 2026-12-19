@@ -11,6 +11,8 @@ import {
   useState,
 } from "react";
 import ForceGraph2D from "react-force-graph-2d";
+import { FontAwesomeIcon } from "@fortawesome/react-fontawesome";
+import { faExpand } from "@fortawesome/free-solid-svg-icons";
 import { ErrorText, shownError, type ShownError } from "./ErrorText";
 import type { EmbeddingPlot3DHandle, Plot3DNode } from "./EmbeddingPlot3D";
 import {
@@ -21,6 +23,7 @@ import {
 } from "./embeddings";
 import type { Entity, Source } from "./types";
 import { escapeText } from "./local-work";
+import { panOnRightDrag } from "./graph-interactions";
 import { NodeActions } from "./NodeActions";
 
 const EmbeddingPlot3D = lazy(() => import("./EmbeddingPlot3D")); // three.js is large; load it only for 3D
@@ -79,7 +82,7 @@ type Groups = {
 };
 
 const EXTENT = 100; // drawn coordinates are scaled so the farthest point sits this far out
-const LABEL_ZOOM = 2.5; // in 2D, every point is named once zoomed in this far; the selection always is
+const LABEL_ZOOM = 2.5; // in 2D, points are named once zoomed in this far, where their names fit; the selection always is
 const number = (n: number) => n.toLocaleString();
 
 const rgba = ([r, g, b]: [number, number, number], a: number) =>
@@ -375,6 +378,10 @@ export function EmbeddingView({
   };
   const fit = () =>
     mode === "3d" ? view3d.current?.fit() : view.current?.zoomToFit(400, 36);
+  const zoomBy = (factor: number) =>
+    mode === "3d"
+      ? view3d.current?.zoom(factor)
+      : view.current?.zoom(view.current.zoom() * factor, 200);
   const shared = {
     ref: view,
     graphData: graph,
@@ -433,9 +440,6 @@ export function EmbeddingView({
               ))}
             </select>
           </label>
-          <button type="button" onClick={fit} disabled={!data}>
-            Fit
-          </button>
           <span
             className="button-group embedding-mode"
             role="group"
@@ -525,7 +529,11 @@ export function EmbeddingView({
             </div>
           ) : data && size.width > 0 ? (
             mode === "2d" ? (
-              <div className={`embedding-2d-stage embedding-stage-${theme}`}>
+              <div
+                className={`embedding-2d-stage embedding-stage-${theme}`}
+                onPointerDown={(e) => panOnRightDrag(e, view.current)}
+                onContextMenu={(e) => e.preventDefault()}
+              >
                 <ForceGraph2D
                   {...shared}
                   backgroundColor="rgba(0, 0, 0, 0)"
@@ -787,19 +795,45 @@ export function EmbeddingView({
                       : "rgba(7, 8, 13, 0.88)";
                     const labelMain = isLight ? "#15141a" : "#f1f0ec";
                     const labelMuted = isLight ? "#5a5864" : "#9c9ba8";
-                    for (const n of graph.nodes) {
+                    // Boxes are compared in canvas pixels. The selection, then its neighbours, claim space
+                    // first; a name that would overlap one already drawn is skipped, as in 3D.
+                    const m = ctx.getTransform();
+                    const px = m.a / scale; // canvas pixels per CSS pixel
+                    const rank = (id: number) =>
+                      id === selected ? 0 : near.has(id) ? 1 : 2;
+                    const placed: number[][] = [];
+                    for (const n of [...graph.nodes].sort(
+                      (a, b) => rank(a.id) - rank(b.id),
+                    )) {
                       const isSel = n.id === selected;
                       const named = isSel || near.has(n.id);
                       if (!named && scale < LABEL_ZOOM) continue;
                       const r = radius2d(n.id);
                       const fontSize = (isSel ? 12 : named ? 11 : 10) / scale;
                       ctx.font = `${isSel ? "600 " : ""}${fontSize}px system-ui, sans-serif`;
+                      const y = n.y + r * (isSel ? 1.68 : 1.32) + 2.5 / scale;
+                      const half = ctx.measureText(n.name).width / 2;
+                      const x1 = m.a * (n.x - half) + m.e - 3 * px;
+                      const x2 = m.a * (n.x + half) + m.e + 3 * px;
+                      const y1 = m.d * y + m.f - px;
+                      const y2 = m.d * (y + fontSize) + m.f + px;
+                      if (
+                        x2 < 0 ||
+                        y2 < 0 ||
+                        x1 > ctx.canvas.width ||
+                        y1 > ctx.canvas.height ||
+                        placed.some(
+                          ([a, b, c, d]) =>
+                            x1 < c && x2 > a && y1 < d && y2 > b,
+                        )
+                      )
+                        continue;
+                      placed.push([x1, y1, x2, y2]);
                       ctx.textAlign = "center";
                       ctx.textBaseline = "top";
                       ctx.lineWidth = 3 / scale;
                       ctx.lineJoin = "round";
                       ctx.strokeStyle = strokeCol;
-                      const y = n.y + r * (isSel ? 1.68 : 1.32) + 2.5 / scale;
                       ctx.strokeText(n.name, n.x, y);
                       ctx.fillStyle = named ? labelMain : labelMuted;
                       ctx.fillText(n.name, n.x, y);
@@ -830,6 +864,34 @@ export function EmbeddingView({
               </Suspense>
             )
           ) : null}
+          {data && !error && !opening && (
+            <div className="canvas-controls">
+              <button
+                type="button"
+                title="Fit points"
+                aria-label="Fit points"
+                onClick={fit}
+              >
+                <FontAwesomeIcon icon={faExpand} />
+              </button>
+              <button
+                type="button"
+                title="Zoom in"
+                aria-label="Zoom in"
+                onClick={() => zoomBy(1.3)}
+              >
+                +
+              </button>
+              <button
+                type="button"
+                title="Zoom out"
+                aria-label="Zoom out"
+                onClick={() => zoomBy(1 / 1.3)}
+              >
+                −
+              </button>
+            </div>
+          )}
         </div>
         {menuOpen && (
           <div ref={menuAnchor} className="embedding-menu-anchor">
@@ -860,7 +922,7 @@ export function EmbeddingView({
         )}
         <p className="small muted">
           {mode === "2d"
-            ? "Drag to pan, scroll to zoom; names appear as you zoom in. "
+            ? "Drag or right-drag to pan, scroll to zoom; names appear as you zoom in. "
             : "Drag to orbit, right-drag to pan, scroll to zoom; zoom in while paused for names. "}
           Hover a point for its name; click it for its nearest neighbours and to
           explore it in the graph; click the background to clear.

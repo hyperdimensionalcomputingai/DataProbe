@@ -47,6 +47,7 @@ import {
   contextSelection,
   inRect,
   curveInRect,
+  panOnRightDrag,
   type GroupRule,
   type ViewEntity,
 } from "./graph-interactions";
@@ -100,6 +101,9 @@ function GestureList() {
       <li>
         <kbd>Right-click</kbd> a node for actions: expand, pin, hide, saved
         queries
+      </li>
+      <li>
+        Drag or <kbd>Right-drag</kbd> empty canvas to pan
       </li>
       <li>
         <kbd>Double-click</kbd> a node to expand or collapse its neighbours
@@ -1254,6 +1258,7 @@ export function GraphCanvas({
       className="graph-canvas"
       ref={container}
       onContextMenu={(e) => e.preventDefault()}
+      onPointerDown={(e) => panOnRightDrag(e, api.current)}
       onPointerDownCapture={startBox}
       onPointerMoveCapture={moveBox}
       onPointerUpCapture={endBox}

@@ -3424,7 +3424,29 @@ button.primary,
     #efede7 100%
   );
 }
+/* Drawn under the transparent WebGL canvas; colour and alpha match the 2D view's rings. */
+.embedding-3d-horizon {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+  overflow: visible;
+  fill: none;
+  stroke: rgba(122, 115, 104, 0.22);
+  stroke-width: 2;
+  stroke-linecap: round;
+  stroke-dasharray: 0.1 9;
+}
+/* Keeps the dots round while the ring is squashed into perspective. */
+.embedding-3d-horizon * {
+  vector-effect: non-scaling-stroke;
+}
+.embedding-3d-dark .embedding-3d-horizon {
+  stroke: rgba(157, 184, 224, 0.2);
+}
 .embedding-3d-canvas {
+  position: relative;
   display: block;
   width: 100%;
   height: 100%;
