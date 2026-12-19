@@ -97,6 +97,15 @@ const mixRgb = (
   a[1] + (b[1] - a[1]) * t,
   a[2] + (b[2] - a[2]) * t,
 ];
+/** Greys a point that isn't the selection or a neighbour, as the 3D shader does: two-thirds grey,
+ * then 40% of the way to the canvas. */
+const recede = (
+  c: [number, number, number],
+  canvas: [number, number, number],
+): [number, number, number] => {
+  const luma = c[0] * 0.299 + c[1] * 0.587 + c[2] * 0.114;
+  return mixRgb(mixRgb([luma, luma, luma], c, 0.34), canvas, 0.4);
+};
 
 export function EmbeddingView({
   source,
@@ -642,7 +651,9 @@ export function EmbeddingView({
                       // DARK MODE: luminous jewel orbs with soft radial glow halo & hot center.
                       const orbRgb = isSelected
                         ? mixRgb(white, accentRgb, 0.16)
-                        : rgb;
+                        : isReceded
+                          ? recede(rgb, hexToRgb("#07080d")) // the dark stage colour
+                          : rgb;
                       const haloR =
                         r *
                         (isSelected
@@ -725,15 +736,7 @@ export function EmbeddingView({
                       const orbRgb = isSelected
                         ? accentRgb
                         : isReceded
-                          ? mixRgb(
-                              [
-                                rgb[0] * 0.3 + rgb[1] * 0.59 + rgb[2] * 0.11,
-                                rgb[0] * 0.3 + rgb[1] * 0.59 + rgb[2] * 0.11,
-                                rgb[0] * 0.3 + rgb[1] * 0.59 + rgb[2] * 0.11,
-                              ],
-                              mixRgb(rgb, bgRgb, 0.35),
-                              0.45,
-                            )
+                          ? recede(rgb, bgRgb)
                           : rgb;
 
                       // Soft downward elevation shadow.
