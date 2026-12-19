@@ -84,6 +84,7 @@ type Groups = {
 };
 
 const EXTENT = 100; // drawn coordinates are scaled so the farthest point sits this far out
+const DARK_STAGE = hexToRgb("#07080d"); // the dark stage colour that receded points fade toward
 const number = (n: number) => n.toLocaleString();
 
 const rgba = ([r, g, b]: [number, number, number], a: number) =>
@@ -292,6 +293,11 @@ export function EmbeddingView({
     () => new Map(graph.nodes.map((n) => [n.id, n])),
     [graph.nodes],
   );
+  // 2D names are placed in this order: the selection, then its neighbours, then everything else.
+  const byNameRank = useMemo(() => {
+    const rank = (id: number) => (id === selected ? 0 : near.has(id) ? 1 : 2);
+    return [...graph.nodes].sort((a, b) => rank(a.id) - rank(b.id));
+  }, [graph.nodes, selected, near]);
   // The points' extent in graph units, for the zoom that Fit (zoomToFit with 36px padding) lands on.
   const extent = useMemo(() => {
     const xs = graph.nodes.map((n) => n.x),
@@ -662,7 +668,7 @@ export function EmbeddingView({
                       const orbRgb = isSelected
                         ? mixRgb(white, accentRgb, 0.16)
                         : isReceded
-                          ? recede(rgb, hexToRgb("#07080d")) // the dark stage colour
+                          ? recede(rgb, DARK_STAGE)
                           : rgb;
                       const haloR =
                         r *
@@ -865,8 +871,6 @@ export function EmbeddingView({
                     // first; a name that would overlap one already drawn is skipped, as in 3D.
                     const m = ctx.getTransform();
                     const px = m.a / scale; // canvas pixels per CSS pixel
-                    const rank = (id: number) =>
-                      id === selected ? 0 : near.has(id) ? 1 : 2;
                     // Other points are named by zoom over the fitted view, with the same rule as 3D.
                     const fitted = Math.min(
                       (size.width - 72) / extent.width,
@@ -877,13 +881,11 @@ export function EmbeddingView({
                       selected !== undefined,
                     );
                     const placed: number[][] = [];
-                    for (const n of [...graph.nodes].sort(
-                      (a, b) => rank(a.id) - rank(b.id),
-                    )) {
+                    for (const n of byNameRank) {
                       if (placed.length >= MAX_NAMES) break;
                       const isSel = n.id === selected;
                       const named = isSel || near.has(n.id);
-                      if (!named && others < 0.01) continue;
+                      if (!named && others < 0.01) break; // the named points come first
                       const r = radius2d(n.id);
                       const fontSize = (isSel ? 12 : named ? 11 : 10) / scale;
                       ctx.font = `${isSel ? "600 " : ""}${fontSize}px system-ui, sans-serif`;
