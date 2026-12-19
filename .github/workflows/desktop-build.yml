@@ -26,7 +26,8 @@ env:
   CARGO_BUILD_JOBS: '2'
 jobs:
   changes:
-    # The weekly build runs only when main changed outside the generated build docs in the last week.
+    # The weekly build runs only when main changed outside the generated build docs in the last week,
+    # after the latest release: a release built by hand earlier in the week needs no second build.
     if: github.event_name == 'schedule'
     runs-on: ubuntu-24.04
     outputs:
@@ -34,10 +35,12 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          fetch-depth: 100
+          # Full history brings the release tags.
+          fetch-depth: 0
       - id: log
         run: |
-          commit=$(git log -1 --since='169 hours ago' --format=%H -- . ':!docs' ':!README.md')
+          last=$(git describe --tags --abbrev=0 --match 'v*' 2>/dev/null || true)
+          commit=$(git log -1 --since='169 hours ago' --format=%H ${last:+"$last..HEAD"} -- . ':!docs' ':!README.md')
           echo "recent=$([ -n "$commit" ] && echo true || echo false)" >> "$GITHUB_OUTPUT"
   build:
     needs: changes

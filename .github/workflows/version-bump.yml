@@ -1,5 +1,5 @@
-# Weekly release prep: opens a minor-version bump PR when pull requests merged into main in the
-# past week, and tags and publishes the release once that version change lands on main.
+# Weekly release prep: opens a minor-version bump PR when pull requests merged into main since the
+# last release, and tags and publishes the release once that version change lands on main.
 name: Version Bump
 on:
   schedule:
@@ -33,7 +33,7 @@ jobs:
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: '3.12'
-      - name: Open or update the bump PR when PRs merged in the past week
+      - name: Open or update the bump PR when PRs merged since the last release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -43,8 +43,10 @@ jobs:
             echo "v$current is not released yet; no new bump."
             exit 0
           fi
-          since=$(date -u -d '7 days ago' +%Y-%m-%dT%H:%M:%SZ)
-          merged=$(gh pr list --base main --state merged --search "merged:>=$since" --json headRefName \
+          # Counted from the last release, not the past week, so a release started by hand before
+          # Monday doesn't count the same pull requests again.
+          since=$(TZ=UTC git log -1 --format=%cd --date=format-local:%Y-%m-%dT%H:%M:%SZ "v$current")
+          merged=$(gh pr list --base main --state merged --search "merged:>$since" --json headRefName \
             --jq "[.[] | select(.headRefName != \"$BRANCH\")] | length")
           if [ "$merged" = 0 ]; then
             echo "No pull requests merged since $since; no bump."
