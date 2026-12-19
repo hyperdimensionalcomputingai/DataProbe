@@ -68,11 +68,29 @@ pub struct Service {
     pub root: PathBuf,
     pub config: PathBuf,
     session: Mutex<Option<Session>>,
-    active: Mutex<HashMap<String, Arc<Notify>>>,
+    active: std::sync::Mutex<HashMap<String, Arc<Notify>>>,
     /// The world basemap this host ships, if this build has one.
     bundled_map: std::sync::RwLock<Option<PathBuf>>,
     /// Held while the interaction demo is refreshed, so opening it never reads a half-written one.
     demo: Mutex<()>,
+}
+
+/// A request registered in `active`, removed when dropped. A request abandoned mid-run, as when
+/// its HTTP client disconnects, so frees the query slot and stops its task rather than leaving the
+/// slot taken until restart.
+struct Running<'a> {
+    active: &'a std::sync::Mutex<HashMap<String, Arc<Notify>>>,
+    id: String,
+    task: Option<tokio::task::AbortHandle>,
+}
+
+impl Drop for Running<'_> {
+    fn drop(&mut self) {
+        self.active.lock().unwrap().remove(&self.id);
+        if let Some(task) = &self.task {
+            task.abort();
+        }
+    }
 }
 
 impl Service {
@@ -87,7 +105,7 @@ impl Service {
             root: root.canonicalize()?,
             config,
             session: Mutex::new(None),
-            active: Mutex::new(HashMap::new()),
+            active: std::sync::Mutex::new(HashMap::new()),
             bundled_map: std::sync::RwLock::new(None),
             demo: Mutex::new(()),
         })
@@ -601,7 +619,7 @@ impl Service {
                 let id = request["requestId"]
                     .as_str()
                     .context("Missing request ID")?;
-                let active = self.active.lock().await;
+                let active = self.active.lock().unwrap();
                 if let Some(notify) = active.get(id) {
                     notify.notify_one();
                     return Ok(json!({"cancelled":true}));
@@ -860,8 +878,25 @@ impl Service {
         }
     }
 
+    /// Register a cancellable request. `exclusive` holds the single query slot, refused with that
+    /// message while any other request runs.
+    fn start(&self, id: &str, exclusive: Option<&str>) -> Result<(Running<'_>, Arc<Notify>)> {
+        let notify = Arc::new(Notify::new());
+        let mut active = self.active.lock().unwrap();
+        if let Some(message) = exclusive {
+            ensure!(active.is_empty(), "{message}");
+        }
+        active.insert(id.to_string(), notify.clone());
+        let running = Running {
+            active: &self.active,
+            id: id.to_string(),
+            task: None,
+        };
+        Ok((running, notify))
+    }
+
     async fn cancel_all(&self) {
-        for notify in self.active.lock().await.values() {
+        for notify in self.active.lock().unwrap().values() {
             notify.notify_one();
         }
     }
@@ -908,15 +943,10 @@ impl Service {
             .unwrap_or_default();
         query::typed_parameters(&parameters)?;
         let node_limit = self.source_settings(&source)?.node_limit;
-        let notify = Arc::new(Notify::new());
-        {
-            let mut active = self.active.lock().await;
-            ensure!(
-                active.is_empty(),
-                "Cancel the running query before starting another"
-            );
-            active.insert(id.clone(), notify.clone());
-        }
+        let (mut running, notify) = self.start(
+            &id,
+            Some("Cancel the running query before starting another"),
+        )?;
         // The session's engine and its in-memory CSR are reused, so only the first query waits for them.
         // A task turns an engine panic into an error, so the query slot below is always freed.
         let input = QueryInput {
@@ -934,6 +964,7 @@ impl Service {
             }
         });
         let abort = task.abort_handle();
+        running.task = Some(abort.clone());
         // No deadline: a query runs until it finishes or the user cancels, which drops its stream.
         let result = tokio::select! {
             _ = notify.notified() => {
@@ -942,7 +973,7 @@ impl Service {
             }
             result = task => result.unwrap_or_else(|e| Err(anyhow::anyhow!("Query engine failed: {e}"))),
         };
-        self.active.lock().await.remove(&id);
+        drop(running);
         let result = result?;
         let mut guard = self.session.lock().await;
         let s = guard
@@ -977,20 +1008,16 @@ impl Service {
             .context("Missing request ID")?
             .to_string();
         let path: PathRequest = serde_json::from_value(request["path"].clone())?;
-        let notify = Arc::new(Notify::new());
-        {
-            let mut active = self.active.lock().await;
-            ensure!(
-                active.is_empty(),
-                "Cancel the running query before starting another"
-            );
-            active.insert(id.clone(), notify.clone());
-        }
+        let (mut running, notify) = self.start(
+            &id,
+            Some("Cancel the running query before starting another"),
+        )?;
         let task = query_runtime().spawn(async move {
             let engine = ready(&source, &cell).await?;
             query::find_paths(&engine, &source, &path).await
         });
         let abort = task.abort_handle();
+        running.task = Some(abort.clone());
         let result = tokio::select! {
             _ = notify.notified() => {
                 abort.abort();
@@ -998,7 +1025,7 @@ impl Service {
             }
             result = task => result.unwrap_or_else(|e| Err(anyhow::anyhow!("Query engine failed: {e}"))),
         };
-        self.active.lock().await.remove(&id);
+        drop(running);
         Ok(json!(result?))
     }
 
@@ -1028,13 +1055,13 @@ impl Service {
             .context("Missing column")?
             .to_string();
         let budget = self.source_settings(&source)?.embedding_budget_mib;
-        let notify = Arc::new(Notify::new());
-        self.active.lock().await.insert(id.clone(), notify.clone());
+        let (mut running, notify) = self.start(&id, None)?;
         let reading = source.clone();
         // shortcut: Cancel drops the read at its next await; a projection already running finishes first.
         let task = query_runtime()
             .spawn(async move { crate::embedding::open(&reading, &table, &column, budget).await });
         let abort = task.abort_handle();
+        running.task = Some(abort.clone());
         let result = tokio::select! {
             _ = notify.notified() => {
                 abort.abort();
@@ -1042,7 +1069,7 @@ impl Service {
             }
             result = task => result.unwrap_or_else(|e| Err(anyhow::anyhow!("Embedding projection failed: {e}"))),
         };
-        self.active.lock().await.remove(&id);
+        drop(running);
         let space = Arc::new(result?);
         let summary = space.summary();
         let mut guard = self.session.lock().await;
@@ -1108,12 +1135,7 @@ impl Service {
             .as_str()
             .context("Missing request ID")?
             .to_string();
-        let notify = Arc::new(Notify::new());
-        {
-            let mut active = self.active.lock().await;
-            ensure!(active.is_empty(), "Cancel the running operation first");
-            active.insert(id.clone(), notify.clone());
-        }
+        let (running, notify) = self.start(&id, Some("Cancel the running operation first"))?;
         let execution = async {
             let mut child = tokio::process::Command::new(std::env::current_exe()?)
                 .arg("--review-worker")
@@ -1149,7 +1171,7 @@ impl Service {
             anyhow::Ok(value["ok"].clone())
         };
         let result = tokio::select! { _ = notify.notified() => Err(anyhow::anyhow!("Operation cancelled")), result = execution => result };
-        self.active.lock().await.remove(&id);
+        drop(running);
         let mut value = result?;
         let mut guard = self.session.lock().await;
         let session = guard.as_mut().context("Source closed")?;

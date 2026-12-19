@@ -105,6 +105,7 @@ async fn sql_queries_match_cypher_and_enforce_read_only() -> anyhow::Result<()> 
     .await?;
     assert_eq!(capped.total_rows, 3);
     assert_eq!(capped.rows[0]["id"], "24");
+    assert!(capped.truncated, "more rows than the node limit");
     // A query with its own LIMIT still runs, under its own limit.
     let own_limit = query::execute_sql(QueryInput {
         node_limit: 3,
@@ -117,6 +118,7 @@ async fn sql_queries_match_cypher_and_enforce_read_only() -> anyhow::Result<()> 
     })
     .await?;
     assert_eq!(own_limit.total_rows, 2);
+    assert!(!own_limit.truncated);
 
     // Read-only enforcement rejects DDL, DML, and SET.
     for write_sql in [
@@ -348,6 +350,33 @@ async fn service_dispatches_sql_queries_paging_and_saved_sql() -> anyhow::Result
         }))
         .await?;
     assert_eq!(saved_res["rows"][0]["total"], "24");
+    Ok(())
+}
+
+/// A request dropped mid-run, as when the browser reloads during a query, must free the single
+/// query slot; before, every later query failed until the server restarted.
+#[tokio::test]
+async fn dropped_query_request_frees_the_query_slot() -> anyhow::Result<()> {
+    let temp = tempfile::tempdir()?;
+    let root = temp.path().canonicalize()?;
+    let demo = root.join("demo");
+    fixture::generate(&demo).await?;
+    let service = Service::new(root.clone(), root.join("config"))?;
+    let opened = service.dispatch(json!({"op":"open","path":demo})).await?;
+    let sid = opened["sessionId"].as_str().unwrap().to_string();
+    let query = |id: &str| json!({"op":"query","sessionId":sid,"requestId":id,"query":"MATCH (n:Person) RETURN n LIMIT 5"});
+
+    let mut first = Box::pin(service.dispatch(query("first")));
+    // One poll registers the query and leaves it waiting on the engine.
+    assert!(tokio::time::timeout(std::time::Duration::ZERO, &mut first)
+        .await
+        .is_err());
+    let busy = service.dispatch(query("second")).await.unwrap_err();
+    assert!(busy.to_string().contains("Cancel the running query"));
+
+    drop(first);
+    let res = service.dispatch(query("third")).await?;
+    assert_eq!(res["rows"].as_array().unwrap().len(), 5);
     Ok(())
 }
 

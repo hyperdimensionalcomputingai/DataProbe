@@ -4756,9 +4756,9 @@ dependencies = [
 
 [[package]]
 name = "lance-csr"
-version = "0.19.2"
+version = "0.20.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a4a7e0fb69778e20787d48ce353454322858f1b2c446048477e2d8371073ff84"
+checksum = "611fdb0389e34178f616526c7de326bd33a28588112d1d3abc88d8d8cbe1154a"
 dependencies = [
  "ahash",
  "arrow",
