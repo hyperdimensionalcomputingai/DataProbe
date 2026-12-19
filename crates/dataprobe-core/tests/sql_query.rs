@@ -350,3 +350,30 @@ async fn service_dispatches_sql_queries_paging_and_saved_sql() -> anyhow::Result
     assert_eq!(saved_res["rows"][0]["total"], "24");
     Ok(())
 }
+
+/// A request dropped mid-run, as when the browser reloads during a query, must free the single
+/// query slot; before, every later query failed until the server restarted.
+#[tokio::test]
+async fn dropped_query_request_frees_the_query_slot() -> anyhow::Result<()> {
+    let temp = tempfile::tempdir()?;
+    let root = temp.path().canonicalize()?;
+    let demo = root.join("demo");
+    fixture::generate(&demo).await?;
+    let service = Service::new(root.clone(), root.join("config"))?;
+    let opened = service.dispatch(json!({"op":"open","path":demo})).await?;
+    let sid = opened["sessionId"].as_str().unwrap().to_string();
+    let query = |id: &str| json!({"op":"query","sessionId":sid,"requestId":id,"query":"MATCH (n:Person) RETURN n LIMIT 5"});
+
+    let mut first = Box::pin(service.dispatch(query("first")));
+    // One poll registers the query and leaves it waiting on the engine.
+    assert!(tokio::time::timeout(std::time::Duration::ZERO, &mut first)
+        .await
+        .is_err());
+    let busy = service.dispatch(query("second")).await.unwrap_err();
+    assert!(busy.to_string().contains("Cancel the running query"));
+
+    drop(first);
+    let res = service.dispatch(query("third")).await?;
+    assert_eq!(res["rows"].as_array().unwrap().len(), 5);
+    Ok(())
+}
