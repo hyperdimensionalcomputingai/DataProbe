@@ -105,6 +105,7 @@ async fn sql_queries_match_cypher_and_enforce_read_only() -> anyhow::Result<()> 
     .await?;
     assert_eq!(capped.total_rows, 3);
     assert_eq!(capped.rows[0]["id"], "24");
+    assert!(capped.truncated, "more rows than the node limit");
     // A query with its own LIMIT still runs, under its own limit.
     let own_limit = query::execute_sql(QueryInput {
         node_limit: 3,
@@ -117,6 +118,7 @@ async fn sql_queries_match_cypher_and_enforce_read_only() -> anyhow::Result<()> 
     })
     .await?;
     assert_eq!(own_limit.total_rows, 2);
+    assert!(!own_limit.truncated);
 
     // Read-only enforcement rejects DDL, DML, and SET.
     for write_sql in [

@@ -41,14 +41,15 @@ pub fn error_body(error: &anyhow::Error) -> Value {
                 "column": column,
             });
         }
-        // shortcut: the clause name is only in lance-csr's feature text; falls back to that text if it changes.
-        E::UnsupportedFeature { feature, .. } => match feature.split_once(" (line ") {
-            Some((clause, rest)) if rest.ends_with("lance-csr runs read-only queries.") => (
-                "unsupported",
-                format!("{clause} isn't supported: DataProbe runs read-only queries."),
-            ),
-            _ => ("unsupported", engine.to_string()),
-        },
+        E::UnsupportedClause { clause, .. } => (
+            "unsupported",
+            if clause == "CALL" {
+                "CALL isn't supported: DataProbe doesn't run subqueries or procedures.".into()
+            } else {
+                format!("{clause} isn't supported: DataProbe runs read-only queries.")
+            },
+        ),
+        E::UnsupportedFeature { .. } => ("unsupported", engine.to_string()),
         E::PlanError { message, .. } => {
             if let Some((line, column)) = sql_syntax_position(message) {
                 return serde_json::json!({
@@ -190,6 +191,7 @@ pub async fn execute_sql(input: QueryInput) -> Result<QueryResult> {
 }
 
 struct CollectedRows {
+    max_rows: usize,
     rows: Vec<BTreeMap<String, Value>>,
     truncated: bool,
     bytes: usize,
@@ -199,8 +201,9 @@ struct CollectedRows {
 }
 
 impl CollectedRows {
-    fn new() -> Self {
+    fn new(max_rows: usize) -> Self {
         Self {
+            max_rows,
             rows: vec![],
             truncated: false,
             bytes: 0,
@@ -216,9 +219,14 @@ impl CollectedRows {
         schema: &arrow::datatypes::Schema,
         source: &Source,
     ) -> Result<bool> {
-        for mut row in values::rows(batch) {
+        // Converted a slice at a time: one scan batch can hold thousands of rows, and turning
+        // them all into JSON before the budget check is what made a large SELECT slow.
+        let slices = (0..batch.num_rows()).step_by(64);
+        let rows = slices
+            .flat_map(|start| values::rows(&batch.slice(start, 64.min(batch.num_rows() - start))));
+        for mut row in rows {
             let size = serde_json::to_vec(&row)?.len();
-            if self.rows.len() >= 5000 || self.bytes + size > RESULT_BYTES / 2 {
+            if self.rows.len() >= self.max_rows || self.bytes + size > RESULT_BYTES / 2 {
                 self.truncated = true;
                 return Ok(true);
             }
@@ -331,19 +339,19 @@ pub async fn run_sql(input: QueryInput, engine: &Arc<CypherEngine>) -> Result<Qu
     ensure!(input.query.len() <= 16_384, "Query text exceeds 16 KiB");
     let started = Instant::now();
     let params = typed_parameters(&input.parameters)?;
-    let sql = SqlEngine::from_engine(engine.clone());
-    // shortcut: no streaming SQL in lance-csr yet (lance-csr#310), so an appended LIMIT caps memory;
-    // switch to the stream like `run` once it ships. A subquery wrapper would drop the query's ORDER BY.
-    let statement = input.query.trim_end().trim_end_matches(';');
-    let capped = format!("{statement}\nLIMIT {}", input.node_limit);
-    let batch = match sql.execute(&capped, params.clone()).await {
-        // A second LIMIT or a real mistake: rerun as written so errors point at the user's own text.
-        Err(lance_csr::GraphError::PlanError { .. }) => sql.execute(&input.query, params).await?,
-        other => other?,
-    };
-    let schema = batch.schema();
-    let mut collected = CollectedRows::new();
-    collected.push_batch(&batch, schema.as_ref(), &input.source)?;
+    // Streamed like `run`: reading stops once the row or byte budget is spent, and dropping
+    // the stream (Cancel) stops the remaining work.
+    let mut stream = SqlEngine::from_engine(engine.clone())
+        .execute_stream(&input.query, params)
+        .await?;
+    let schema = stream.schema();
+    // SQL rows stop at the node limit, as they did when it was appended as a LIMIT.
+    let mut collected = CollectedRows::new(input.node_limit);
+    while let Some(batch) = stream.try_next().await? {
+        if collected.push_batch(&batch, schema.as_ref(), &input.source)? {
+            break;
+        }
+    }
     finish_result(input, engine, schema.as_ref(), started, collected).await
 }
 
@@ -368,7 +376,7 @@ pub async fn run(input: QueryInput, engine: &CypherEngine) -> Result<QueryResult
         .execute_stream(&input.query, typed_parameters(&input.parameters)?)
         .await?;
     let schema = stream.schema();
-    let mut collected = CollectedRows::new();
+    let mut collected = CollectedRows::new(5000);
     while let Some(batch) = stream.try_next().await? {
         if collected.push_batch(&batch, schema.as_ref(), &input.source)? {
             break;
@@ -1689,6 +1697,13 @@ mod tests {
             .as_str()
             .unwrap()
             .contains("line 2, column 1"));
+        let call = anyhow::Error::from(
+            parse_cypher_query("CALL db.labels() YIELD label RETURN label").unwrap_err(),
+        );
+        assert_eq!(
+            error_body(&call)["error"],
+            "CALL isn't supported: DataProbe doesn't run subqueries or procedures."
+        );
         assert_eq!(
             error_body(&anyhow::anyhow!("Query text exceeds 16 KiB")),
             serde_json::json!({ "error": "Query text exceeds 16 KiB" })
