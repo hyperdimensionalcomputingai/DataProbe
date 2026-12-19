@@ -20,6 +20,26 @@ DataProbe browses local Lance schemas, visualizes bounded connected graphs, runs
 
 Read the [usage guide](USAGE.md) for sources, mappings, projects, Cypher and Query Builder. The [local tools walkthrough](USAGE.md#local-query-and-exploration-tools) covers query sessions, saved explorations and local output documents.
 
+## A tour of a Nobel laureate mentorship network
+
+These views come from one Lance dataset: 3,447 scholars, laureates and the people who taught or studied with them, joined by 5,566 `MENTORED` relationships. Each scholar also carries a 4,096-dimension structural hypervector, encoded from their place in the mentorship graph.
+
+**Graph.** One Cypher query returns everyone within two hops of Niels Bohr: 156 scholars and 186 mentorships, with Bohr at the hub and Ernest Rutherford's students forming a ring of their own.
+
+![Explore graph: everyone within two mentorship hops of Niels Bohr, laid out as a force graph with names](assets/readme/graph-niels-bohr.png)
+
+**Embeddings in 3D.** The structural hypervectors projected to 3D. Niels Bohr is selected, with spokes to his ten nearest neighbours by cosine similarity, among them Max Born, Arnold Sommerfeld and Erwin Schrödinger. Orange points are laureates.
+
+![3D embeddings: Niels Bohr's structural hypervector with spokes to his ten nearest neighbours](assets/readme/embeddings-niels-bohr-3d.png)
+
+**Embeddings in 2D.** The same hypervectors in 2D. Names appear as you zoom in, and nobody needs to be selected to read the map.
+
+![2D embeddings: thousands of scholars' structural hypervectors, laureates in orange, with names](assets/readme/embeddings-2d.png)
+
+**Schema tables.** The Lance tables behind the graph: both columns of `MENTORED` point at `Scholar.id`, and the vector columns sit alongside the other properties.
+
+![Schema tables: the MENTORED relationship table joined to the Scholar node table](assets/readme/schema-tables.png)
+
 ## Desktop installers
 
 Download the installer for your computer from the [latest release](https://github.com/hyperdimensionalcomputingai/DataProbe/releases/latest), then follow the [installation guide](docs/install-dataprobe.md). File names include the version, such as `DataProbe-0.2.0-macos-arm64.dmg`.
