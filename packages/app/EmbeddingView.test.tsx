@@ -176,3 +176,172 @@ it("acts only on the clicked point's record while it loads", async () => {
     key: 2,
   });
 });
+
+it("keeps a locked Colour by column across embedding switches and skips missing columns", async () => {
+  const multiSource = {
+    sessionId: "s",
+    workspace: { appearance: {} },
+    tables: [
+      {
+        name: "people",
+        rows: 2,
+        fields: [
+          {
+            name: "vec_a",
+            dataType: "FixedSizeList(8 x Float32)",
+            nullable: true,
+            children: [float],
+          },
+          {
+            name: "vec_b",
+            dataType: "FixedSizeList(8 x Float32)",
+            nullable: true,
+            children: [float],
+          },
+        ],
+      },
+      {
+        name: "papers",
+        rows: 2,
+        fields: [
+          {
+            name: "vec_p",
+            dataType: "FixedSizeList(8 x Float32)",
+            nullable: true,
+            children: [float],
+          },
+        ],
+      },
+    ],
+    mapping: { nodes: [{ label: "Person", table: "people" }], edges: [] },
+  } as unknown as Source;
+
+  const makeSummary = (
+    table: string,
+    column: string,
+    colourable: string[],
+    colourBy: string | null,
+  ) => ({
+    ...summary,
+    table,
+    column,
+    colourable,
+    colourBy,
+  });
+  const makeGroups = (column: string) => ({
+    column,
+    values: ["true", "false"],
+    counts: [1, 1],
+    distinct: 2,
+    ranks: [0, 1],
+  });
+
+  const groupCalls: Array<{
+    table: string;
+    column: string;
+    colourBy: string;
+  }> = [];
+  let resolveVecB!: (value: unknown) => void;
+  const vecBOpen = new Promise((resolve) => (resolveVecB = resolve));
+
+  const rpc = vi.fn(async (op: string, body?: Record<string, unknown>) => {
+    if (op === "embedding-open") {
+      if (body?.column === "vec_a") {
+        return makeSummary("people", "vec_a", ["id", "is_laureate"], "id");
+      }
+      if (body?.column === "vec_b") {
+        return vecBOpen;
+      }
+      if (body?.column === "vec_p") {
+        return makeSummary("papers", "vec_p", ["doc_id"], "doc_id");
+      }
+    }
+    if (op === "embedding-groups") {
+      groupCalls.push({
+        table: String(body?.table),
+        column: String(body?.column),
+        colourBy: String(body?.colourBy),
+      });
+      return makeGroups(String(body?.colourBy));
+    }
+    return null;
+  });
+
+  await act(async () =>
+    root.render(
+      <EmbeddingView
+        source={multiSource}
+        theme="dark"
+        rpc={rpc as never}
+        onProperties={() => {}}
+        onShowInGraph={() => {}}
+      />,
+    ),
+  );
+
+  const selects = () => container.querySelectorAll("select");
+  const columnSelect = () => selects()[0] as HTMLSelectElement;
+  const colourSelect = () => selects()[1] as HTMLSelectElement;
+  const lockButton = () =>
+    container.querySelector<HTMLButtonElement>(".embedding-lock")!;
+
+  const changeSelect = (el: HTMLSelectElement, value: string) =>
+    act(async () => {
+      el.value = value;
+      el.dispatchEvent(new Event("change", { bubbles: true }));
+    });
+  const click = (el: Element) =>
+    act(async () => {
+      el.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+    });
+
+  // Initial load picks default colourBy ("id").
+  expect(colourSelect().value).toBe("id");
+  expect(groupCalls).toEqual([
+    { table: "people", column: "vec_a", colourBy: "id" },
+  ]);
+
+  // Select custom column and lock it.
+  await changeSelect(colourSelect(), "is_laureate");
+  expect(groupCalls.at(-1)).toEqual({
+    table: "people",
+    column: "vec_a",
+    colourBy: "is_laureate",
+  });
+  await click(lockButton());
+  expect(lockButton().getAttribute("aria-pressed")).toBe("true");
+
+  // Switch to vec_b: no embedding-groups call while vec_b is still loading.
+  const callsBeforeSwitch = groupCalls.length;
+  await changeSelect(columnSelect(), "1");
+  expect(groupCalls.length).toBe(callsBeforeSwitch);
+
+  // When vec_b resolves, it keeps "is_laureate" and skips default "id".
+  await act(async () =>
+    resolveVecB(makeSummary("people", "vec_b", ["id", "is_laureate"], "id")),
+  );
+  expect(colourSelect().value).toBe("is_laureate");
+  expect(groupCalls.slice(callsBeforeSwitch)).toEqual([
+    { table: "people", column: "vec_b", colourBy: "is_laureate" },
+  ]);
+
+  // Switch to papers.vec_p (no "is_laureate"): no embedding-groups call is made.
+  const callsBeforeMissing = groupCalls.length;
+  await changeSelect(columnSelect(), "2");
+  expect(colourSelect().value).toBe("is_laureate");
+  expect(
+    colourSelect().selectedOptions[0]?.textContent?.includes("not in table"),
+  ).toBe(true);
+  expect(groupCalls.length).toBe(callsBeforeMissing);
+
+  // Unlock and switch back to vec_a: reverts to default "id".
+  await click(lockButton());
+  expect(lockButton().getAttribute("aria-pressed")).toBe("false");
+  await changeSelect(columnSelect(), "0");
+  expect(colourSelect().value).toBe("id");
+  expect(groupCalls.at(-1)).toEqual({
+    table: "people",
+    column: "vec_a",
+    colourBy: "id",
+  });
+});

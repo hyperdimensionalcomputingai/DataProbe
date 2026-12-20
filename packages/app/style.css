@@ -3336,7 +3336,30 @@ button.primary,
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 8px;
+  gap: 8px 12px;
+}
+.embedding-controls label {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+}
+.embedding-colour-by {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+}
+.embedding-lock[aria-pressed="false"] {
+  background: var(--input);
+  color: var(--muted);
+}
+.embedding-lock[aria-pressed="false"]:hover {
+  background: var(--hover);
+  color: var(--text);
+}
+.embedding-lock[aria-pressed="true"] {
+  background: var(--selected-bg);
+  border-color: var(--accent);
+  color: var(--accent);
 }
 .embedding-mode {
   gap: 0;

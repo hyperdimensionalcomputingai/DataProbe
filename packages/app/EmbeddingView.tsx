@@ -12,7 +12,11 @@ import {
 } from "react";
 import ForceGraph2D from "react-force-graph-2d";
 import { FontAwesomeIcon } from "@fortawesome/react-fontawesome";
-import { faExpand } from "@fortawesome/free-solid-svg-icons";
+import {
+  faExpand,
+  faLock,
+  faLockOpen,
+} from "@fortawesome/free-solid-svg-icons";
 import { ErrorText, shownError, type ShownError } from "./ErrorText";
 import type { EmbeddingPlot3DHandle, Plot3DNode } from "./EmbeddingPlot3D";
 import {
@@ -133,6 +137,9 @@ export function EmbeddingView({
   const [opening, setOpening] = useState<string>();
   const [mode, setMode] = useState<"2d" | "3d">("2d");
   const [colourBy, setColourBy] = useState<string>("");
+  const [colourLocked, setColourLocked] = useState(false);
+  const colourLockedRef = useRef(colourLocked);
+  colourLockedRef.current = colourLocked;
   const [groups, setGroups] = useState<Groups>();
   const [k, setK] = useState(10);
   const [selected, setSelected] = useState<number>();
@@ -171,7 +178,7 @@ export function EmbeddingView({
         (summary) => {
           if (!current) return;
           setData(summary);
-          setColourBy(summary.colourBy ?? "");
+          if (!colourLockedRef.current) setColourBy(summary.colourBy ?? "");
         },
         (e) => current && setError(shownError(e)),
       )
@@ -182,12 +189,15 @@ export function EmbeddingView({
     };
   }, [source.sessionId, chosen?.table, chosen?.column]);
 
+  const activeColourBy =
+    colourBy && data?.colourable.includes(colourBy) ? colourBy : "";
+
   useEffect(() => {
-    if (!data || !colourBy) return setGroups(undefined);
+    if (!data || !activeColourBy) return setGroups(undefined);
     let current = true;
     rpc<Groups>("embedding-groups", {
       ...target,
-      colourBy,
+      colourBy: activeColourBy,
     }).then(
       (g) => current && setGroups(g),
       (e) => current && setError(shownError(e)),
@@ -195,7 +205,7 @@ export function EmbeddingView({
     return () => {
       current = false;
     };
-  }, [data, colourBy]);
+  }, [data, activeColourBy]);
 
   useEffect(() => {
     if (selected === undefined || !data) return setRow(undefined);
@@ -317,13 +327,13 @@ export function EmbeddingView({
         // 2D canvas flips Y downward; Three.js Y points up so positive PCA-2 stays on top in both views.
         y: -n.y,
         z: n.z,
-        color: !colourBy
+        color: !activeColourBy
           ? palette[0]
           : n.rank != null
             ? palette[n.rank % palette.length]
             : tokens.muted,
       })),
-    [graph.nodes, colourBy, palette, tokens.muted],
+    [graph.nodes, activeColourBy, palette, tokens.muted],
   );
 
   // Keep the ring on its point while the view pans, zooms or turns.
@@ -388,13 +398,13 @@ export function EmbeddingView({
   const colour = (n: { id?: string | number; rank?: number | null }) => {
     if (selected !== undefined && n.id === selected) return tokens.accent;
     if (selected !== undefined && !near.has(n.id as number)) return tokens.line; // the rest recede
-    if (!colourBy) return palette[0];
+    if (!activeColourBy) return palette[0];
     // Every value gets a colour; past the palette's length they repeat.
     // TODO: past 8 values, vary each hue's tone (lighter/darker steps) per cycle instead of repeating it exactly.
     return n.rank != null ? palette[n.rank % palette.length] : tokens.muted;
   };
   const baseHue = (n: { rank?: number | null }) =>
-    !colourBy
+    !activeColourBy
       ? palette[0]
       : n.rank != null
         ? palette[n.rank % palette.length]
@@ -462,7 +472,7 @@ export function EmbeddingView({
       <div className="embedding-plot">
         <div className="embedding-controls">
           <label>
-            Column{" "}
+            Column
             <select
               value={choice}
               disabled={columns.length === 1}
@@ -492,20 +502,48 @@ export function EmbeddingView({
             ))}
           </span>
           {data && (
-            <label>
-              Colour by{" "}
-              <select
-                value={colourBy}
-                onChange={(e) => setColourBy(e.target.value)}
+            <span className="embedding-colour-by">
+              <label>
+                Colour by
+                <select
+                  value={colourBy}
+                  onChange={(e) => setColourBy(e.target.value)}
+                >
+                  <option value="">None</option>
+                  {colourBy && !data.colourable.includes(colourBy) && (
+                    <option value={colourBy} disabled>
+                      {colourBy} (not in table)
+                    </option>
+                  )}
+                  {data.colourable.map((c) => (
+                    <option key={c} value={c}>
+                      {c}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              <button
+                type="button"
+                className="embedding-lock"
+                aria-pressed={colourLocked}
+                aria-label={
+                  colourLocked
+                    ? "Unlock Colour by column"
+                    : "Lock Colour by column"
+                }
+                title={
+                  colourLocked
+                    ? "Locked: keep Colour by when switching embedding columns"
+                    : "Lock Colour by when switching embedding columns"
+                }
+                onClick={() => setColourLocked((locked) => !locked)}
               >
-                <option value="">None</option>
-                {data.colourable.map((c) => (
-                  <option key={c} value={c}>
-                    {c}
-                  </option>
-                ))}
-              </select>
-            </label>
+                <FontAwesomeIcon
+                  icon={colourLocked ? faLock : faLockOpen}
+                  fixedWidth
+                />
+              </button>
+            </span>
           )}
         </div>
         <p className="small muted embedding-status" role="status">
