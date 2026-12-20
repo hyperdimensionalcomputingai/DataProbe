@@ -20,6 +20,16 @@ DataProbe browses local Lance schemas, visualizes bounded connected graphs, runs
 
 Read the [usage guide](USAGE.md) for sources, mappings, projects, Cypher and Query Builder. The [local tools walkthrough](USAGE.md#local-query-and-exploration-tools) covers query sessions, saved explorations and local output documents.
 
+## Desktop installers
+
+Download the installer for your computer from the [latest release](https://github.com/hyperdimensionalcomputingai/DataProbe/releases/latest), then follow the [installation guide](docs/install-dataprobe.md). File names include the version, such as `DataProbe-0.2.0-macos-arm64.dmg`.
+
+The interface and desktop icon use the [HDC Labs website/blog palette](https://hyperdimensionalcomputing.ai/blog/):
+near-black `#0A0A0D`, warm white `#F1F0EC`, paper `#FAF9F6`, copper `#CD6F3E`
+and peach `#F2B088`. Light-mode accent text uses deeper copper `#A45128` for contrast.
+The icon source is `apps/desktop/app-icon.svg`; regenerate with `npx tauri icon apps/desktop/app-icon.svg --output .runtime/brand-icons`
+and copy the desktop assets into `apps/desktop/src-tauri/icons/`.
+
 ## A tour of a Nobel laureate mentorship network
 
 These views come from one Lance dataset: 3,447 scholars, laureates and the people who taught or studied with them, joined by 5,566 `MENTORED` relationships. Each scholar also carries a 4,096-dimension structural hypervector, encoded from their place in the mentorship graph.
@@ -39,16 +49,6 @@ These views come from one Lance dataset: 3,447 scholars, laureates and the peopl
 **Schema tables.** The Lance tables behind the graph: both columns of `MENTORED` point at `Scholar.id`, and the vector columns sit alongside the other properties.
 
 ![Schema tables: the MENTORED relationship table joined to the Scholar node table](assets/readme/schema-tables.png)
-
-## Desktop installers
-
-Download the installer for your computer from the [latest release](https://github.com/hyperdimensionalcomputingai/DataProbe/releases/latest), then follow the [installation guide](docs/install-dataprobe.md). File names include the version, such as `DataProbe-0.2.0-macos-arm64.dmg`.
-
-The interface and desktop icon use the [HDC Labs website/blog palette](https://hyperdimensionalcomputing.ai/blog/):
-near-black `#0A0A0D`, warm white `#F1F0EC`, paper `#FAF9F6`, copper `#CD6F3E`
-and peach `#F2B088`. Light-mode accent text uses deeper copper `#A45128` for contrast.
-The icon source is `apps/desktop/app-icon.svg`; regenerate with `npx tauri icon apps/desktop/app-icon.svg --output .runtime/brand-icons`
-and copy the desktop assets into `apps/desktop/src-tauri/icons/`.
 
 ## Startup and validation
 
