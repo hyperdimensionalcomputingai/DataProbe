@@ -32,7 +32,7 @@ and copy the desktop assets into `apps/desktop/src-tauri/icons/`.
 
 ## A tour of a Nobel laureate mentorship network
 
-These views come from one Lance dataset: 3,447 scholars, laureates and the people who taught or studied with them, joined by 5,566 `MENTORED` relationships. Each scholar also carries a 4,096-dimension structural hypervector, encoded from their place in the mentorship graph.
+The images below demonstrate the UI of DataProbe on a dataset of Nobel laureates that can be found [here](https://github.com/hyperdimensionalcomputingai/composable-hdc-vs-graphrag). It is one Lance dataset: 3,447 scholars, laureates and the people who taught or studied with them, joined by 5,566 `MENTORED` relationships. Each scholar also carries a 4,096-dimension structural hypervector, encoded from their place in the mentorship graph.
 
 **Graph.** One Cypher query returns everyone within two hops of Niels Bohr: 156 scholars and 186 mentorships, with Bohr at the hub and Ernest Rutherford's students forming a ring of their own.
 
