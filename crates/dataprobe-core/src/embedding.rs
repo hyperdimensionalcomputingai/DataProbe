@@ -1,7 +1,10 @@
 //! Embedding spaces for the viewer. One table's vectors are read into memory, scaled to unit length and
 //! placed on their first three principal components. Nothing here is written anywhere: a space lives in
 //! its session as an Arrow batch and is dropped with it (docs/embedding-viewer.md).
-use crate::model::*;
+use crate::{
+    model::*,
+    values::{RowCondition, RowOperator},
+};
 use anyhow::{anyhow, ensure, Context, Result};
 use arrow::{
     array::{
@@ -11,12 +14,16 @@ use arrow::{
     compute::{cast, concat_batches, filter_record_batch},
     datatypes::{DataType, Field as ArrowField, Float32Type, Schema, UInt64Type},
 };
-use lance::dataset::{Dataset, ProjectionRequest};
+use futures::TryStreamExt;
+use lance::{
+    dataset::{Dataset, ProjectionRequest},
+    index::DatasetIndexExt,
+};
 use nalgebra::DMatrix;
 use rayon::prelude::*;
 use serde_json::{json, Value};
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     sync::{Arc, Mutex},
 };
 
@@ -26,6 +33,12 @@ pub const DRAW_MAX: usize = 25_000;
 pub const MAX_K: usize = 100;
 /// The legend lists this many of the commonest values; every value is still coloured.
 pub const LEGEND_MAX: usize = 12;
+/// Maximum matched rows returned in one `embedding-find` response.
+pub const FIND_MAX: usize = 500;
+/// Maximum unloaded matched rows whose vectors are read and projected per search.
+pub const UNLOADED_MAX: usize = 256;
+/// Maximum quick-search suggestions returned while typing.
+pub const SUGGEST_MAX: usize = 20;
 /// A table must fit at least this many rows (or all of its rows) in the budget to be viewed.
 const MIN_ROWS: usize = 1_000;
 const CHUNK: usize = 4_096;
@@ -60,20 +73,28 @@ pub struct Space {
     version: u64,
     /// Present when the table is a mapped node table: (source ID, label) for entity IDs.
     entity: Option<(String, String)>,
+    key_column: Option<String>,
+    name_column: Option<String>,
     /// `row` (offset in the table), `key` (mapped node tables only), `name`, `x`, `y`, `z`, `norm`,
     /// and `vector` (scaled to unit length, so cosine similarity is a dot product).
     batch: RecordBatch,
     dimension: usize,
     stored: String,
+    mean: Vec<f32>,
+    axes: [Vec<f32>; 3],
     explained: [f64; 3],
     total: usize,
     skipped: usize,
     sampled: bool,
     budget_mib: usize,
     colourable: Vec<String>,
+    text_columns: Vec<String>,
     default_colour: Option<String>,
     drawn: Vec<usize>,
+    drawn_set: HashSet<usize>,
     groups: Mutex<Option<Groups>>,
+    /// Single cached non-`name` text column for quick-search suggestions on loaded rows.
+    cached_text: Mutex<Option<(String, Vec<Option<String>>)>>,
 }
 
 /// Reads, samples and projects one embedding column of a source table.
@@ -109,6 +130,13 @@ pub async fn open(source: &Source, table: &str, column: &str, budget_mib: usize)
     let name = node
         .and_then(|n| n.display.clone())
         .or_else(|| schema.fields().iter().find(text).map(|f| f.name().clone()));
+    let text_columns: Vec<String> = schema
+        .fields()
+        .iter()
+        .filter(text)
+        .filter(|f| f.name() != column)
+        .map(|f| f.name().clone())
+        .collect();
     let key = node.map(|n| n.key.clone());
     let colourable: Vec<String> = info
         .fields
@@ -193,7 +221,7 @@ pub async fn open(source: &Source, table: &str, column: &str, budget_mib: usize)
             norm
         })
         .collect();
-    let (coords, explained) = project(&vectors, dimension);
+    let (coords, explained, mean, axes) = project(&vectors, dimension);
     let base = concat_batches(&parts[0].schema(), &parts)?;
     let mut columns: Vec<(String, ArrayRef)> = base
         .schema()
@@ -220,27 +248,36 @@ pub async fn open(source: &Source, table: &str, column: &str, budget_mib: usize)
             None,
         )?),
     ));
+    let drawn: Vec<usize> = spread(loaded.min(DRAW_MAX), loaded)
+        .into_iter()
+        .map(|i| i as usize)
+        .collect();
+    let drawn_set: HashSet<usize> = drawn.iter().copied().collect();
     Ok(Space {
         table: table.into(),
         column: column.into(),
         path: info.path.clone(),
         version: info.version,
         entity: node.map(|n| (source.source_id.clone(), n.label.clone())),
+        key_column: key,
+        name_column: name,
         batch: RecordBatch::try_from_iter(columns)?,
         dimension,
         stored,
+        mean,
+        axes,
         explained,
         total,
         skipped: wanted - loaded,
         sampled: wanted < total,
         budget_mib,
         colourable,
+        text_columns,
         default_colour,
-        drawn: spread(loaded.min(DRAW_MAX), loaded)
-            .into_iter()
-            .map(|i| i as usize)
-            .collect(),
+        drawn,
+        drawn_set,
         groups: Mutex::new(None),
+        cached_text: Mutex::new(None),
     })
 }
 
@@ -311,6 +348,8 @@ impl Space {
             "label": self.entity.as_ref().map(|e| &e.1), "total": self.total, "loaded": self.len(),
             "skipped": self.skipped, "sampled": self.sampled, "budgetMib": self.budget_mib,
             "explained": self.explained, "colourable": self.colourable, "colourBy": self.default_colour,
+            "textColumns": self.text_columns, "searchColumn": self.name_column,
+            "keyColumn": self.key_column,
             "points": {
                 "i": self.drawn,
                 "name": self.drawn.iter().map(|&i| self.name(i)).collect::<Vec<_>>(),
@@ -319,6 +358,46 @@ impl Space {
                 "z": self.drawn.iter().map(|&i| z[i]).collect::<Vec<_>>(),
             },
         })
+    }
+
+    fn row_name(&self, batch: &RecordBatch, idx: usize, row: u64) -> Result<String> {
+        let Some(n) = &self.name_column else {
+            return Ok(format!("Row {row}"));
+        };
+        let text = cast(batch.column_by_name(n).unwrap(), &DataType::Utf8)?;
+        let text = text.as_string::<i32>();
+        Ok(if text.is_valid(idx) {
+            text.value(idx).to_string()
+        } else {
+            format!("Row {row}")
+        })
+    }
+
+    fn row_entity_id(&self, batch: &RecordBatch, idx: usize) -> Option<String> {
+        let (source, label) = self.entity.as_ref()?;
+        let key_col = self.key_column.as_ref()?;
+        let key = crate::values::value(batch.column_by_name(key_col)?.as_ref(), idx);
+        Some(entity_id(source, label, &key))
+    }
+
+    fn loaded_rows(&self) -> &[u64] {
+        self.batch
+            .column_by_name("row")
+            .unwrap()
+            .as_primitive::<UInt64Type>()
+            .values()
+    }
+
+    fn project_unit(&self, unit: &[f32]) -> [f32; 3] {
+        let mut out = [0f32; 3];
+        for (axis_i, axis) in self.axes.iter().enumerate() {
+            let mut sum = 0f32;
+            for ((&v, &m), &a) in unit.iter().zip(&self.mean).zip(axis) {
+                sum += (v - m) * a;
+            }
+            out[axis_i] = sum;
+        }
+        out
     }
 
     /// One loaded row: its vector's description and its `k` nearest loaded rows by cosine similarity.
@@ -337,6 +416,270 @@ impl Space {
             "nearest": top_k(self.unit(), d, at, k).into_iter()
                 .map(|(i, similarity)| { let mut p = self.point(i); p["similarity"] = json!(similarity); p })
                 .collect::<Vec<_>>(),
+        }))
+    }
+
+    /// One row by table offset (for unloaded matches returned by `find`): reads its single vector,
+    /// projects it onto the space's PCA axes, and compares it against the loaded rows.
+    pub async fn nearest_row(&self, row: u64, k: usize) -> Result<Value> {
+        if let Ok(at) = self.loaded_rows().binary_search(&row) {
+            return self.nearest(at, k);
+        }
+        let dataset =
+            lance_csr::open_lance_dataset(&self.path, Some(self.version), &Default::default())
+                .await?;
+        let mut columns = vec![self.column.clone()];
+        columns.extend(self.key_column.iter().chain(&self.name_column).cloned());
+        columns.dedup();
+        let batch = dataset
+            .take(
+                &[row],
+                ProjectionRequest::from_columns(&columns, dataset.schema()),
+            )
+            .await?;
+        ensure!(batch.num_rows() == 1, "No such row {row} in {}", self.table);
+        let list = batch
+            .column_by_name(&self.column)
+            .unwrap()
+            .as_fixed_size_list();
+        ensure!(list.is_valid(0), "Row {row} has an empty vector");
+        let d = self.dimension;
+        let values = cast(list.values(), &DataType::Float32)?;
+        let values = values.as_primitive::<Float32Type>();
+        let (unit_vec, norm) = extract_unit_vector(&list, values, d, 0)
+            .with_context(|| format!("Row {row} has a null or non-finite vector"))?;
+        let coords = self.project_unit(&unit_vec);
+        let name = self.row_name(&batch, 0, row)?;
+        let id = self.row_entity_id(&batch, 0);
+        Ok(json!({
+            "point": {
+                "i": Value::Null, "row": row, "name": name, "id": id, "rank": Value::Null,
+                "x": coords[0], "y": coords[1], "z": coords[2], "loaded": false,
+            },
+            "vector": {
+                "dimension": d, "stored": self.stored, "norm": norm,
+                "positive": unit_vec.iter().filter(|v| **v > 0.0).count() as f64 / d as f64,
+                "first": unit_vec.iter().take(16).map(|v| v * norm).collect::<Vec<_>>(),
+            },
+            "nearest": top_k_query(self.unit(), d, &unit_vec, None, k).into_iter()
+                .map(|(i, similarity)| { let mut p = self.point(i); p["similarity"] = json!(similarity); p })
+                .collect::<Vec<_>>(),
+        }))
+    }
+
+    /// Quick-search suggestions over loaded rows only (no whole-table scan). Reuses the in-memory
+    /// `name` column when searching it, or caches at most one other text column at a time.
+    pub async fn suggest(&self, column: &str, text: &str) -> Result<Value> {
+        ensure!(
+            self.text_columns.iter().any(|c| c == column),
+            "{} has no text column {column}",
+            self.table
+        );
+        let needle = text.trim().to_lowercase();
+        if needle.is_empty() {
+            return Ok(json!({"column": column, "suggestions": [], "total": 0}));
+        }
+        let use_name = self.name_column.as_deref() == Some(column);
+        if !use_name {
+            let cached =
+                matches!(&*self.cached_text.lock().unwrap(), Some((c, _)) if c == column);
+            if !cached {
+                let vals = self.read_text_column(column).await?;
+                *self.cached_text.lock().unwrap() = Some((column.to_string(), vals));
+            }
+        }
+        let mut total = 0usize;
+        let mut suggestions = Vec::with_capacity(SUGGEST_MAX);
+        if use_name {
+            for i in 0..self.len() {
+                let val = self.name(i);
+                if val.to_lowercase().contains(&needle) {
+                    total += 1;
+                    if suggestions.len() < SUGGEST_MAX {
+                        suggestions.push(json!({"i": i, "row": self.loaded_rows()[i], "value": val, "name": val}));
+                    }
+                }
+            }
+        } else {
+            let guard = self.cached_text.lock().unwrap();
+            let (_, vals) = guard.as_ref().unwrap();
+            for (i, val) in vals.iter().enumerate() {
+                let Some(val) = val else { continue };
+                if val.to_lowercase().contains(&needle) {
+                    total += 1;
+                    if suggestions.len() < SUGGEST_MAX {
+                        suggestions.push(json!({"i": i, "row": self.loaded_rows()[i], "value": val, "name": self.name(i)}));
+                    }
+                }
+            }
+        }
+        Ok(json!({"column": column, "suggestions": suggestions, "total": total}))
+    }
+
+    async fn read_text_column(&self, column: &str) -> Result<Vec<Option<String>>> {
+        let dataset: Dataset =
+            lance_csr::open_lance_dataset(&self.path, Some(self.version), &Default::default())
+                .await?;
+        let rows = self.loaded_rows();
+        let mut values: Vec<Option<String>> = Vec::with_capacity(rows.len());
+        for chunk in rows.chunks(CHUNK) {
+            let batch = dataset
+                .take(
+                    chunk,
+                    ProjectionRequest::from_columns([column], dataset.schema()),
+                )
+                .await?;
+            let text = cast(batch.column(0), &DataType::Utf8)?;
+            let text = text.as_string::<i32>();
+            values.extend(
+                (0..text.len()).map(|i| text.is_valid(i).then(|| text.value(i).to_string())),
+            );
+        }
+        Ok(values)
+    }
+
+    /// Searches the whole pinned table using `RowCondition`s, projecting only the condition
+    /// columns and `_rowoffset`. Unloaded matches are capped at `UNLOADED_MAX` and projected on
+    /// the fly using the space's saved PCA basis.
+    pub async fn find(&self, conditions: &[RowCondition]) -> Result<Value> {
+        if conditions.is_empty() {
+            return Ok(json!({
+                "total": 0,
+                "shown": 0,
+                "matches": [],
+                "unloadedCapped": false,
+                "unindexed": [],
+            }));
+        }
+        let dataset: Dataset =
+            lance_csr::open_lance_dataset(&self.path, Some(self.version), &Default::default())
+                .await?;
+        let schema: Schema = dataset.schema().into();
+        let filter = compile_filter(&schema, &self.colourable, conditions)?;
+
+        let mut cond_cols: Vec<String> = conditions.iter().map(|c| c.field.clone()).collect();
+        cond_cols.dedup();
+        let unindexed = find_unindexed_columns(&dataset, &cond_cols).await;
+        let mut proj_cols = cond_cols.clone();
+        proj_cols.push("_rowoffset".into());
+
+        let mut scan = dataset.scan();
+        scan.project(&proj_cols)?.filter(&filter)?;
+        let mut stream = scan.try_into_stream().await?;
+
+        let mut total = 0usize;
+        let mut kept: Vec<(u64, Vec<Value>)> = Vec::new();
+        while let Some(batch) = stream.try_next().await? {
+            let n = batch.num_rows();
+            total += n;
+            if kept.len() >= FIND_MAX {
+                continue;
+            }
+            let offsets = batch
+                .column_by_name("_rowoffset")
+                .context("Lance scan did not return _rowoffset")?
+                .as_primitive::<UInt64Type>();
+            let take_n = (FIND_MAX - kept.len()).min(n);
+            for r in 0..take_n {
+                let row = offsets.value(r);
+                let vals = conditions
+                    .iter()
+                    .map(|c| crate::values::value(batch.column_by_name(&c.field).unwrap().as_ref(), r))
+                    .collect();
+                kept.push((row, vals));
+            }
+        }
+
+        let loaded_rows = self.loaded_rows();
+        let (xs, ys, zs) = (self.floats("x"), self.floats("y"), self.floats("z"));
+        let mut matches: Vec<Value> = Vec::with_capacity(kept.len());
+        let mut unloaded_positions: Vec<(usize, u64)> = Vec::new();
+
+        for (row, vals) in kept {
+            if let Ok(i) = loaded_rows.binary_search(&row) {
+                matches.push(json!({
+                    "i": i,
+                    "row": row,
+                    "name": self.name(i),
+                    "id": self.id(i),
+                    "x": xs[i],
+                    "y": ys[i],
+                    "z": zs[i],
+                    "loaded": true,
+                    "drawn": self.drawn_set.contains(&i),
+                    "values": vals,
+                }));
+            } else {
+                let pos = matches.len();
+                matches.push(json!({
+                    "i": Value::Null,
+                    "row": row,
+                    "name": format!("Row {row}"),
+                    "id": Value::Null,
+                    "x": Value::Null,
+                    "y": Value::Null,
+                    "z": Value::Null,
+                    "loaded": false,
+                    "drawn": false,
+                    "values": vals,
+                }));
+                unloaded_positions.push((pos, row));
+            }
+        }
+
+        let unloaded_capped = unloaded_positions.len() > UNLOADED_MAX;
+        let to_project = &unloaded_positions[..unloaded_positions.len().min(UNLOADED_MAX)];
+        if !to_project.is_empty() {
+            let mut take_cols = vec![self.column.clone()];
+            take_cols.extend(self.key_column.iter().chain(&self.name_column).cloned());
+            take_cols.dedup();
+            let offsets: Vec<u64> = to_project.iter().map(|(_, r)| *r).collect();
+            let batch = dataset
+                .take(
+                    &offsets,
+                    ProjectionRequest::from_columns(&take_cols, dataset.schema()),
+                )
+                .await?;
+            let list = batch
+                .column_by_name(&self.column)
+                .unwrap()
+                .as_fixed_size_list();
+            let d = self.dimension;
+            let values = cast(list.values(), &DataType::Float32)?;
+            let values = values.as_primitive::<Float32Type>();
+            let names = match &self.name_column {
+                Some(n) => Some(cast(batch.column_by_name(n).unwrap(), &DataType::Utf8)?),
+                None => None,
+            };
+            let name_arr = names.as_ref().map(|a| a.as_string::<i32>());
+
+            for (idx, &(pos, row)) in to_project.iter().enumerate() {
+                let Some((unit, _)) = extract_unit_vector(&list, values, d, idx) else {
+                    continue;
+                };
+                let p = self.project_unit(&unit);
+                let name = match name_arr {
+                    Some(arr) if arr.is_valid(idx) => arr.value(idx).to_string(),
+                    _ => format!("Row {row}"),
+                };
+                let id = self.row_entity_id(&batch, idx);
+                matches[pos]["name"] = json!(name);
+                matches[pos]["id"] = json!(id);
+                matches[pos]["x"] = json!(p[0]);
+                matches[pos]["y"] = json!(p[1]);
+                matches[pos]["z"] = json!(p[2]);
+            }
+        }
+        // Drop unloaded matches whose vectors were null/invalid or beyond the projection cap.
+        matches.retain(|m| m["loaded"] == true || !m["x"].is_null());
+
+        let shown = matches.len();
+        Ok(json!({
+            "total": total,
+            "shown": shown,
+            "matches": matches,
+            "unloadedCapped": unloaded_capped,
+            "unindexed": unindexed,
         }))
     }
 
@@ -415,13 +758,45 @@ impl Space {
     }
 }
 
+fn extract_unit_vector(
+    list: &FixedSizeListArray,
+    values: &arrow::array::PrimitiveArray<Float32Type>,
+    d: usize,
+    idx: usize,
+) -> Option<(Vec<f32>, f32)> {
+    if !list.is_valid(idx) {
+        return None;
+    }
+    let start = list.value_offset(idx) as usize;
+    let raw = &values.values()[start..start + d];
+    if values.slice(start, d).null_count() != 0 || !raw.iter().all(|v| v.is_finite()) {
+        return None;
+    }
+    let mut unit = raw.to_vec();
+    let norm = dot(&unit, &unit).sqrt();
+    if norm > 0.0 {
+        unit.iter_mut().for_each(|v| *v /= norm);
+    }
+    Some((unit, norm))
+}
+
 /// The `k` rows of `unit` (row-major, `d` per row) most similar to row `at`, most similar first.
 fn top_k(unit: &[f32], d: usize, at: usize, k: usize) -> Vec<(usize, f32)> {
     let query = &unit[at * d..(at + 1) * d];
+    top_k_query(unit, d, query, Some(at), k)
+}
+
+fn top_k_query(
+    unit: &[f32],
+    d: usize,
+    query: &[f32],
+    skip: Option<usize>,
+    k: usize,
+) -> Vec<(usize, f32)> {
     let mut scored: Vec<(usize, f32)> = unit
         .par_chunks(d)
         .enumerate()
-        .filter(|(i, _)| *i != at)
+        .filter(|(i, _)| Some(*i) != skip)
         .map(|(i, row)| (i, dot(row, query)))
         .collect();
     let k = k.clamp(1, MAX_K).min(scored.len());
@@ -447,11 +822,12 @@ fn dot(a: &[f32], b: &[f32]) -> f32 {
     lanes.iter().sum::<f32>() + tail
 }
 
-/// The rows' scores on their first three principal components and the share of variance each explains.
+/// The rows' scores on their first three principal components, the share of variance each explains,
+/// and the mean and principal axes (as `f32`) so unloaded rows can be projected on demand.
 /// Uses randomized SVD: a seeded sketch, three power iterations, then the eigenvectors of a small
 /// Gram matrix. The vectors are centred implicitly, so no matrix larger than n × 13 or d × 13 is
 /// made besides the vectors themselves.
-fn project(x: &[f32], d: usize) -> (Vec<[f32; 3]>, [f64; 3]) {
+fn project(x: &[f32], d: usize) -> (Vec<[f32; 3]>, [f64; 3], Vec<f32>, [Vec<f32>; 3]) {
     let n = x.len() / d;
     let width = 13.min(n).min(d);
     let mean: Vec<f64> = x
@@ -484,19 +860,155 @@ fn project(x: &[f32], d: usize) -> (Vec<[f32; 3]>, [f64; 3]) {
     order.sort_by(|&a, &b| eigen.eigenvalues[b].total_cmp(&eigen.eigenvalues[a]));
     let mut coords = vec![[0f32; 3]; n];
     let mut explained = [0f64; 3];
+    let mut axes: [Vec<f32>; 3] = [vec![0f32; d], vec![0f32; d], vec![0f32; d]];
     for (c, &j) in order.iter().take(3).enumerate() {
         let value = eigen.eigenvalues[j].max(0.0);
         explained[c] = if total > 0.0 { value / total } else { 0.0 };
-        let mut scores = &q * eigen.eigenvectors.column(j) * value.sqrt();
+        let v_j = eigen.eigenvectors.column(j);
+        let mut scores = &q * v_j * value.sqrt();
+        let mut sign = 1.0f64;
         if scores.max().abs() < scores.min().abs() {
             scores = -scores;
+            sign = -1.0;
+        }
+        if value > 0.0 {
+            let axis_vec = &z * v_j * (sign / value.sqrt());
+            axes[c] = axis_vec.iter().map(|v| *v as f32).collect();
         }
         coords
             .iter_mut()
             .zip(scores.iter())
             .for_each(|(p, s)| p[c] = *s as f32);
     }
-    (coords, explained)
+    let mean_f32: Vec<f32> = mean.into_iter().map(|m| m as f32).collect();
+    (coords, explained, mean_f32, axes)
+}
+
+/// Compiles `RowCondition`s into a single Lance SQL filter expression using AND semantics.
+pub fn compile_filter(
+    schema: &Schema,
+    allowed: &[String],
+    conditions: &[RowCondition],
+) -> Result<String> {
+    ensure!(!conditions.is_empty(), "No conditions given");
+    ensure!(conditions.len() <= 10, "At most 10 conditions are allowed");
+    let mut parts = Vec::with_capacity(conditions.len());
+    for c in conditions {
+        ensure!(
+            allowed.iter().any(|col| col == &c.field),
+            "Column {} cannot be searched",
+            c.field
+        );
+        let field = schema
+            .field_with_name(&c.field)
+            .map_err(|_| anyhow!("Unknown column: {}", c.field))?;
+        let ident = format!("`{}`", c.field.replace('`', "``"));
+        let expr = match c.operator {
+            RowOperator::Null => format!("{ident} IS NULL"),
+            RowOperator::Contains => {
+                ensure!(
+                    matches!(
+                        field.data_type(),
+                        DataType::Utf8 | DataType::LargeUtf8 | DataType::Utf8View
+                    ),
+                    "Contains only works on text columns, not {} ({})",
+                    c.field,
+                    field.data_type()
+                );
+                let escaped = escape_like(&c.value.to_lowercase());
+                format!("lower({ident}) LIKE '%{escaped}%' ESCAPE '\\'")
+            }
+            RowOperator::Equals | RowOperator::Greater | RowOperator::Less => {
+                let op = match c.operator {
+                    RowOperator::Equals => "=",
+                    RowOperator::Greater => ">",
+                    RowOperator::Less => "<",
+                    _ => unreachable!(),
+                };
+                let lit = format_literal(field.data_type(), &c.field, &c.value)?;
+                format!("{ident} {op} {lit}")
+            }
+        };
+        parts.push(expr);
+    }
+    Ok(parts.join(" AND "))
+}
+
+fn escape_like(value: &str) -> String {
+    let mut out = String::with_capacity(value.len());
+    for ch in value.chars() {
+        match ch {
+            '\'' => out.push_str("''"),
+            '\\' | '%' | '_' => {
+                out.push('\\');
+                out.push(ch);
+            }
+            other => out.push(other),
+        }
+    }
+    out
+}
+
+fn format_literal(dtype: &DataType, name: &str, raw: &str) -> Result<String> {
+    let trimmed = raw.trim();
+    match dtype {
+        DataType::Utf8 | DataType::LargeUtf8 | DataType::Utf8View => {
+            Ok(format!("'{}'", raw.replace('\'', "''")))
+        }
+        DataType::Boolean => match trimmed.to_ascii_lowercase().as_str() {
+            "true" => Ok("true".into()),
+            "false" => Ok("false".into()),
+            _ => Err(anyhow!("{name} expects true or false, not \"{trimmed}\"")),
+        },
+        DataType::Int8 | DataType::Int16 | DataType::Int32 | DataType::Int64 => {
+            let n = trimmed
+                .parse::<i64>()
+                .map_err(|_| anyhow!("{name} expects an integer, not \"{trimmed}\""))?;
+            Ok(n.to_string())
+        }
+        DataType::UInt8 | DataType::UInt16 | DataType::UInt32 | DataType::UInt64 => {
+            let n = trimmed
+                .parse::<u64>()
+                .map_err(|_| anyhow!("{name} expects a non-negative integer, not \"{trimmed}\""))?;
+            Ok(n.to_string())
+        }
+        DataType::Float16 | DataType::Float32 | DataType::Float64 => {
+            let n = trimmed
+                .parse::<f64>()
+                .ok()
+                .filter(|v| v.is_finite())
+                .ok_or_else(|| anyhow!("{name} expects a number, not \"{trimmed}\""))?;
+            let text = n.to_string();
+            if text.contains(['.', 'e', 'E']) {
+                Ok(text)
+            } else {
+                Ok(format!("{text}.0"))
+            }
+        }
+        _ => Ok(format!("'{}'", trimmed.replace('\'', "''"))),
+    }
+}
+
+async fn find_unindexed_columns(dataset: &Dataset, columns: &[String]) -> Vec<String> {
+    let Ok(indices) = dataset.load_indices().await else {
+        return columns.to_vec();
+    };
+    let mut indexed_ids: HashSet<i32> = HashSet::new();
+    for idx in indices.iter() {
+        for &fid in &idx.fields {
+            indexed_ids.insert(fid);
+        }
+    }
+    columns
+        .iter()
+        .filter(|name| {
+            !dataset
+                .schema()
+                .field(name.as_str())
+                .is_some_and(|f| indexed_ids.contains(&f.id))
+        })
+        .cloned()
+        .collect()
 }
 
 fn add(mut a: Vec<f64>, b: Vec<f64>) -> Vec<f64> {
@@ -609,7 +1121,7 @@ mod tests {
                 2.0,
             ]);
         }
-        let (coords, explained) = project(&x, d);
+        let (coords, explained, _, _) = project(&x, d);
         assert!(
             explained[0] > 0.85 && explained[1] > 0.05 && explained[2] < 0.01,
             "{explained:?}"
@@ -645,5 +1157,196 @@ mod tests {
     fn spread_covers_the_whole_table() {
         assert_eq!(spread(4, 10), vec![0, 2, 5, 7]);
         assert_eq!(spread(3, 3), vec![0, 1, 2]);
+    }
+
+    #[test]
+    fn compile_filter_handles_types_escaping_and_errors() {
+        let schema = Schema::new(vec![
+            ArrowField::new("name", DataType::Utf8, true),
+            ArrowField::new("year", DataType::Int32, true),
+            ArrowField::new("score", DataType::Float64, true),
+            ArrowField::new("active", DataType::Boolean, true),
+        ]);
+        let allowed = vec![
+            "name".into(),
+            "year".into(),
+            "score".into(),
+            "active".into(),
+        ];
+        let cond = |field: &str, operator: RowOperator, value: &str| RowCondition {
+            field: field.into(),
+            operator,
+            value: value.into(),
+        };
+        assert_eq!(
+            compile_filter(
+                &schema,
+                &allowed,
+                &[cond("name", RowOperator::Contains, "50%_o'brien")]
+            )
+            .unwrap(),
+            r"lower(`name`) LIKE '%50\%\_o''brien%' ESCAPE '\'"
+        );
+        assert_eq!(
+            compile_filter(
+                &schema,
+                &allowed,
+                &[
+                    cond("year", RowOperator::Greater, "2020"),
+                    cond("active", RowOperator::Equals, "true"),
+                    cond("score", RowOperator::Less, "3"),
+                ]
+            )
+            .unwrap(),
+            "`year` > 2020 AND `active` = true AND `score` < 3.0"
+        );
+        assert_eq!(
+            compile_filter(&schema, &allowed, &[cond("name", RowOperator::Null, "")]).unwrap(),
+            "`name` IS NULL"
+        );
+        assert!(compile_filter(&schema, &allowed, &[cond("year", RowOperator::Equals, "abc")]).is_err());
+        assert!(compile_filter(&schema, &allowed, &[cond("year", RowOperator::Contains, "2")]).is_err());
+        assert!(compile_filter(&schema, &allowed, &[cond("active", RowOperator::Equals, "yes")]).is_err());
+        assert!(compile_filter(&schema, &allowed, &[cond("missing", RowOperator::Null, "")]).is_err());
+    }
+
+    #[tokio::test]
+    async fn find_and_suggest_resolve_loaded_and_unloaded_rows() {
+        use arrow::array::{Int32Array, RecordBatchIterator};
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("items.lance");
+        let path_str = path.to_str().unwrap();
+        let d = 8i32;
+        let n = 12usize;
+        let schema = Arc::new(Schema::new(vec![
+            ArrowField::new("id", DataType::Int32, false),
+            ArrowField::new("name", DataType::Utf8, true),
+            ArrowField::new("tag", DataType::Utf8, true),
+            ArrowField::new(
+                "embedding",
+                DataType::FixedSizeList(Arc::new(ArrowField::new("item", DataType::Float32, false)), d),
+                false,
+            ),
+        ]));
+        let names: Vec<Option<&str>> = vec![
+            Some("Alice"),
+            Some("Bob_1"),
+            Some("50% off"),
+            Some("O'Brien"),
+            None,
+            Some("Carol"),
+            Some("Dave"),
+            Some("Eve"),
+            Some("Frank"),
+            Some("Grace"),
+            Some("Heidi"),
+            Some("Ivan"),
+        ];
+        let mut flat = Vec::with_capacity(n * d as usize);
+        for i in 0..n {
+            for j in 0..d as usize {
+                flat.push(if j == (i % d as usize) { 1.0 } else { 0.1 * (i as f32) });
+            }
+        }
+        let batch = RecordBatch::try_new(
+            schema.clone(),
+            vec![
+                Arc::new(Int32Array::from_iter_values(0..n as i32)),
+                Arc::new(StringArray::from(names)),
+                Arc::new(StringArray::from_iter_values((0..n).map(|i| {
+                    if i % 2 == 0 { "even" } else { "odd" }
+                }))),
+                Arc::new(
+                    FixedSizeListArray::try_new(
+                        Arc::new(ArrowField::new("item", DataType::Float32, false)),
+                        d,
+                        Arc::new(Float32Array::from(flat)),
+                        None,
+                    )
+                    .unwrap(),
+                ),
+            ],
+        )
+        .unwrap();
+        let reader = RecordBatchIterator::new(vec![Ok(batch)], schema);
+        let dataset = Dataset::write(reader, path_str, None).await.unwrap();
+        let fields: Vec<Field> = dataset
+            .schema()
+            .fields
+            .iter()
+            .map(|f| crate::values::field(&arrow::datatypes::Field::from(f)))
+            .collect();
+        let source = Source {
+            source_id: "s1".into(),
+            session_id: "sess".into(),
+            name: "test".into(),
+            path: path_str.into(),
+            tables: vec![Table {
+                name: "items".into(),
+                path: path_str.into(),
+                version: dataset.version().version,
+                rows: Some(n),
+                fields,
+            }],
+            mapping: None,
+            workspace: Default::default(),
+            diagnostic: None,
+            project: None,
+            published_tables: None,
+            sample_scope: None,
+        };
+        let space = open(&source, "items", "embedding", 64).await.unwrap();
+
+        // Escaped literal wildcard characters in `contains`
+        let res = space
+            .find(&[RowCondition {
+                field: "name".into(),
+                operator: RowOperator::Contains,
+                value: "50%".into(),
+            }])
+            .await
+            .unwrap();
+        assert_eq!(res["total"], 1);
+        assert_eq!(res["matches"][0]["name"], "50% off");
+
+        // Underscore must match literally, not any single character
+        let res = space
+            .find(&[RowCondition {
+                field: "name".into(),
+                operator: RowOperator::Contains,
+                value: "bob_".into(),
+            }])
+            .await
+            .unwrap();
+        assert_eq!(res["total"], 1);
+        assert_eq!(res["matches"][0]["name"], "Bob_1");
+
+        // Single quote escaping
+        let res = space
+            .find(&[RowCondition {
+                field: "name".into(),
+                operator: RowOperator::Equals,
+                value: "O'Brien".into(),
+            }])
+            .await
+            .unwrap();
+        assert_eq!(res["total"], 1);
+
+        // Null check
+        let res = space
+            .find(&[RowCondition {
+                field: "name".into(),
+                operator: RowOperator::Null,
+                value: "".into(),
+            }])
+            .await
+            .unwrap();
+        assert_eq!(res["total"], 1);
+
+        // Quick-search suggestions on default name column and switched text column
+        let s = space.suggest("name", "ali").await.unwrap();
+        assert_eq!(s["total"], 1);
+        let s2 = space.suggest("tag", "even").await.unwrap();
+        assert_eq!(s2["total"], 6);
     }
 }

@@ -19,6 +19,8 @@ vi.mock("react-force-graph-2d", () => ({
     useImperativeHandle(ref, () => ({
       graph2ScreenCoords: () => ({ x: 10, y: 10 }),
       zoomToFit: () => {},
+      centerAt: () => {},
+      zoom: () => 1,
     }));
     return graphData.nodes.map((n) => (
       <button key={n.id} onClick={() => onNodeClick(n)}>
@@ -344,4 +346,95 @@ it("keeps a locked Colour by column across embedding switches and skips missing 
     column: "vec_a",
     colourBy: "id",
   });
+});
+
+it("handles Show in embeddings focusRequest for an unloaded match and clears highlight on Escape", async () => {
+  const calls: { op: string; body?: Record<string, unknown> }[] = [];
+  const summaryWithText = {
+    ...summary,
+    colourable: ["id", "name"],
+    textColumns: ["name"],
+    searchColumn: "name",
+    keyColumn: "id",
+  };
+  const rpc = async <T,>(op: string, body?: Record<string, unknown>) => {
+    calls.push({ op, body });
+    if (op === "embedding-open") return summaryWithText as T;
+    if (op === "embedding-find") {
+      return {
+        total: 1,
+        shown: 1,
+        matches: [
+          {
+            i: null,
+            row: 42,
+            name: "Niels Bohr",
+            id: JSON.stringify(["people", "Person", 42]),
+            rank: null,
+            x: 0.4,
+            y: -0.2,
+            z: 0.1,
+            loaded: false,
+            drawn: false,
+            values: [42],
+          },
+        ],
+        unloadedCapped: false,
+        unindexed: [],
+      } as T;
+    }
+    if (op === "embedding-nearest") {
+      return {
+        ...row(0, "Niels Bohr"),
+        point: {
+          ...row(0, "Niels Bohr").point,
+          i: null,
+          row: 42,
+          loaded: false,
+        },
+      } as T;
+    }
+    return undefined as T;
+  };
+
+  await act(async () => {
+    root.render(
+      <EmbeddingView
+        source={source}
+        theme="dark"
+        rpc={rpc}
+        onProperties={() => {}}
+        onShowInGraph={() => {}}
+        focusRequest={{
+          table: "people",
+          condition: { field: "id", operator: "equals", value: "42" },
+          nonce: 1,
+        }}
+      />,
+    );
+  });
+  await act(async () => {
+    await new Promise((r) => setTimeout(r, 20));
+  });
+
+  const findCall = calls.find((c) => c.op === "embedding-find");
+  expect(findCall?.body?.conditions).toEqual([
+    { field: "id", operator: "equals", value: "42" },
+  ]);
+  const nearestCall = calls.find((c) => c.op === "embedding-nearest");
+  expect(nearestCall?.body?.row).toBe(42);
+  expect(nearestCall?.body?.i).toBeUndefined();
+  expect(container.querySelector("h2")?.textContent).toBe("Niels Bohr");
+  expect(
+    container.querySelector(".embedding-find > summary")?.textContent,
+  ).toContain("1 match");
+
+  // Pressing Escape removes the find highlight without clearing the selection.
+  await act(async () => {
+    document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" }));
+  });
+  expect(
+    container.querySelector(".embedding-find > summary")?.textContent,
+  ).toBe("Find points");
+  expect(container.querySelector("h2")?.textContent).toBe("Niels Bohr");
 });

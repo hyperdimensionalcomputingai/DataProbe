@@ -69,6 +69,8 @@ pub struct Service {
     pub config: PathBuf,
     session: Mutex<Option<Session>>,
     active: std::sync::Mutex<HashMap<String, Arc<Notify>>>,
+    /// Tracks the active `embedding-find` request ID so a new search replaces the previous one.
+    find_slot: std::sync::Mutex<Option<String>>,
     /// The world basemap this host ships, if this build has one.
     bundled_map: std::sync::RwLock<Option<PathBuf>>,
     /// Held while the interaction demo is refreshed, so opening it never reads a half-written one.
@@ -106,6 +108,7 @@ impl Service {
             config,
             session: Mutex::new(None),
             active: std::sync::Mutex::new(HashMap::new()),
+            find_slot: std::sync::Mutex::new(None),
             bundled_map: std::sync::RwLock::new(None),
             demo: Mutex::new(()),
         })
@@ -634,7 +637,7 @@ impl Service {
             "query" => self.run_query(&request).await,
             "path" => self.run_path(&request).await,
             "embedding-open" => self.open_embedding(&request).await,
-            "embedding-nearest" | "embedding-groups" => {
+            "embedding-nearest" | "embedding-groups" | "embedding-suggest" | "embedding-find" => {
                 let space = {
                     let guard = self.session.lock().await;
                     let session = guard.as_ref().context("Open a source first")?;
@@ -651,13 +654,28 @@ impl Service {
                         })
                         .context("This embedding view was closed; open it again")?
                 };
-                if op == "embedding-nearest" {
-                    let row = request["i"].as_u64().context("Missing row")? as usize;
-                    let k = request["k"].as_u64().unwrap_or(10) as usize;
-                    space.nearest(row, k)
-                } else {
-                    let column = request["colourBy"].as_str().context("Missing column")?;
-                    space.groups(column).await
+                match op {
+                    "embedding-nearest" => {
+                        let k = request["k"].as_u64().unwrap_or(10) as usize;
+                        if let Some(row) = request["i"].as_u64() {
+                            space.nearest(row as usize, k)
+                        } else if let Some(offset) = request["row"].as_u64() {
+                            space.nearest_row(offset, k).await
+                        } else {
+                            Err(anyhow::anyhow!("Missing row"))
+                        }
+                    }
+                    "embedding-groups" => {
+                        let column = request["colourBy"].as_str().context("Missing column")?;
+                        space.groups(column).await
+                    }
+                    "embedding-suggest" => {
+                        let column = request["field"].as_str().context("Missing column")?;
+                        let text = request["text"].as_str().unwrap_or("");
+                        space.suggest(column, text).await
+                    }
+                    "embedding-find" => self.find_embedding(space, &request).await,
+                    _ => unreachable!(),
                 }
             }
             // The session lock is released while the engine reads, so other requests proceed.
@@ -1082,6 +1100,50 @@ impl Service {
         );
         session.embedding = Some(space);
         Ok(summary)
+    }
+
+    /// Runs a whole-table `embedding-find` scan, replacing any earlier in-flight find request.
+    async fn find_embedding(
+        &self,
+        space: Arc<crate::embedding::Space>,
+        request: &Value,
+    ) -> Result<Value> {
+        let conditions: Vec<crate::values::RowCondition> = match request.get("conditions") {
+            Some(v) if !v.is_null() => serde_json::from_value(v.clone())?,
+            _ => vec![],
+        };
+        let id = request["requestId"]
+            .as_str()
+            .context("Missing request ID")?
+            .to_string();
+        // Cancel any previous in-flight find request so a newer search replaces it cleanly.
+        {
+            let prev = self.find_slot.lock().unwrap().replace(id.clone());
+            if let Some(prev_id) = prev {
+                if prev_id != id {
+                    if let Some(notify) = self.active.lock().unwrap().get(&prev_id) {
+                        notify.notify_one();
+                    }
+                }
+            }
+        }
+        let (mut running, notify) = self.start(&id, None)?;
+        let task = query_runtime().spawn(async move { space.find(&conditions).await });
+        let abort = task.abort_handle();
+        running.task = Some(abort.clone());
+        let result = tokio::select! {
+            _ = notify.notified() => {
+                abort.abort();
+                Err(anyhow::anyhow!("Embedding search cancelled"))
+            }
+            result = task => result.unwrap_or_else(|e| Err(anyhow::anyhow!("Embedding search failed: {e}"))),
+        };
+        drop(running);
+        let mut slot = self.find_slot.lock().unwrap();
+        if slot.as_deref() == Some(id.as_str()) {
+            *slot = None;
+        }
+        result
     }
 
     async fn review_operation(&self, op: &str, request: &Value) -> Result<Value> {

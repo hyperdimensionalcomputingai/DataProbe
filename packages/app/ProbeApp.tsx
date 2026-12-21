@@ -38,7 +38,10 @@ import {
   faEraser,
   faBraille,
 } from "@fortawesome/free-solid-svg-icons";
-import { EmbeddingView } from "./EmbeddingView";
+import {
+  EmbeddingView,
+  type EmbeddingFocusRequest,
+} from "./EmbeddingView";
 import { NavTooltip } from "./NavTooltip";
 import { embeddingColumns, embeddingDimension } from "./embeddings";
 import type {
@@ -252,6 +255,7 @@ export function ProbeApp({ provider }: { provider: Provider }) {
     [view, setView] = useState<"graph" | "schema" | "table" | "embeddings">(
       "graph",
     ),
+    [embeddingFocus, setEmbeddingFocus] = useState<EmbeddingFocusRequest>(),
     [schemaView, setSchemaView] = useState<"graph" | "tables">(() => {
       try {
         return localStorage.getItem("dataprobe:schema-view") === "tables"
@@ -1866,6 +1870,27 @@ export function ProbeApp({ provider }: { provider: Provider }) {
     () => (source ? embeddingColumns(source).length : 0),
     [source],
   );
+  const embeddingTables = useMemo(
+    () => new Set(source ? embeddingColumns(source).map((c) => c.table) : []),
+    [source],
+  );
+  function showInEmbeddings(entity: Entity) {
+    if (!source?.mapping || !entity.table || !embeddingTables.has(entity.table))
+      return;
+    const nodeMap = source.mapping.nodes.find((n) => n.table === entity.table);
+    if (!nodeMap) return;
+    setEmbeddingFocus({
+      table: entity.table,
+      condition: {
+        field: nodeMap.key,
+        operator: "equals",
+        value: String(entity.key),
+      },
+      nonce: Date.now(),
+    });
+    setSelection(null);
+    setView("embeddings");
+  }
   const selectedTable =
     selection?.kind === "entity"
       ? selection.entity.table
@@ -2699,6 +2724,7 @@ export function ProbeApp({ provider }: { provider: Provider }) {
                 onOpenDemo={
                   researchDemo && (() => void openSource(researchDemo.path))
                 }
+                focusRequest={embeddingFocus}
               />
             ) : view === "schema" ? (
               <Schema
@@ -2800,6 +2826,9 @@ export function ProbeApp({ provider }: { provider: Provider }) {
                     // The ring can keep a multi-selection; most of it is about to be hidden.
                     setSelectedIds([]);
                   }}
+                  onShowInEmbeddings={
+                    embeddingCount > 0 ? showInEmbeddings : undefined
+                  }
                   onKeepOnly={(ids) => {
                     rememberExploration();
                     const keep = new Set(ids),

@@ -32,6 +32,8 @@ export interface EmbeddingPlot3DHandle {
   fit: () => void;
   /** Moves the camera toward (factor > 1) or away from what it orbits. */
   zoom: (factor: number) => void;
+  /** Smoothly moves the camera toward one point. */
+  focus: (nodeId: number) => void;
   /** Where a point is drawn, in pixels from the stage's top left; null when it isn't in view. */
   screenPosition: (nodeId: number) => { x: number; y: number } | null;
 }
@@ -45,6 +47,8 @@ interface Props {
   accent: string;
   selected?: number;
   near: Set<number>;
+  /** Matched node IDs from Find points; highlighted while others fade. */
+  matches?: Set<number>;
   /** The selection's neighbours, closest first, each joined to it by a spoke. */
   spokes: number[];
   onSelect: (id: number | undefined) => void;
@@ -436,6 +440,7 @@ const EmbeddingPlot3D = forwardRef<EmbeddingPlot3DHandle, Props>(
       accent,
       selected,
       near,
+      matches,
       spokes,
       onSelect,
     },
@@ -459,6 +464,8 @@ const EmbeddingPlot3D = forwardRef<EmbeddingPlot3DHandle, Props>(
     selectedRef.current = selected;
     const nearRef = useRef(near);
     nearRef.current = near;
+    const matchesRef = useRef(matches);
+    matchesRef.current = matches;
     const spokesRef = useRef(spokes);
     spokesRef.current = spokes;
     const onSelectRef = useRef(onSelect);
@@ -484,6 +491,7 @@ const EmbeddingPlot3D = forwardRef<EmbeddingPlot3DHandle, Props>(
       () => ({
         fit: () => sceneApiRef.current?.fit(true),
         zoom: (factor) => sceneApiRef.current?.zoom(factor),
+        focus: (nodeId) => sceneApiRef.current?.focusNode(nodeId),
         screenPosition: (nodeId) =>
           sceneApiRef.current?.screenPosition(nodeId) ?? null,
       }),
@@ -847,8 +855,10 @@ const EmbeddingPlot3D = forwardRef<EmbeddingPlot3DHandle, Props>(
         if (count === 0 || sizes.length !== count) return;
         const sel = selectedRef.current;
         const nearSet = nearRef.current;
+        const matchSet = matchesRef.current;
         const hoverIdx = hoveredIdxRef.current;
         const hasSelection = sel !== undefined;
+        const hasMatches = matchSet !== undefined && matchSet.size > 0;
 
         for (let i = 0; i < count; i++) {
           const n = list[i];
@@ -865,10 +875,13 @@ const EmbeddingPlot3D = forwardRef<EmbeddingPlot3DHandle, Props>(
           } else if (i === hoverIdx) {
             state = STATE_HOVERED;
             sizeMult = 1.46;
+          } else if (hasMatches && matchSet!.has(n.id)) {
+            state = STATE_NEAR;
+            sizeMult = 1.32;
           } else if (hasSelection && nearSet.has(n.id)) {
             state = STATE_NEAR;
             sizeMult = 1.28;
-          } else if (hasSelection) {
+          } else if (hasMatches || hasSelection) {
             state = STATE_RECEDED;
             sizeMult = 0.72;
           }
@@ -1498,7 +1511,7 @@ const EmbeddingPlot3D = forwardRef<EmbeddingPlot3DHandle, Props>(
         sceneApiRef.current?.focusNode(selected);
       }
       prevSelectedRef.current = selected;
-    }, [selected, near]);
+    }, [selected, near, matches]);
 
     useEffect(() => {
       sceneApiRef.current?.syncSpokes(true);

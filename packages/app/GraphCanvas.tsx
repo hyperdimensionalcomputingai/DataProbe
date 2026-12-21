@@ -229,6 +229,7 @@ export function GraphCanvas({
   onExpand,
   onHide,
   onNeighbourhood,
+  onShowInEmbeddings,
   onKeepOnly,
   onExpandAll,
   onGroup,
@@ -263,6 +264,8 @@ export function GraphCanvas({
   onExpand?: (entity: Entity, reveal?: boolean) => void;
   onHide?: (ids: string[]) => void;
   onNeighbourhood?: (entity: Entity) => void;
+  /** Shows a mapped node's point in the Embeddings view when its table has an embedding column. */
+  onShowInEmbeddings?: (entity: Entity) => void;
   onKeepOnly?: (ids: string[]) => void;
   onExpandAll?: (entities: Entity[]) => void;
   onGroup?: (ids: string[]) => void;
@@ -2035,6 +2038,20 @@ export function GraphCanvas({
                       setMenu(null);
                     },
                   },
+                  ...(onShowInEmbeddings
+                    ? [
+                        {
+                          id: "embeddings",
+                          label: "Show in embeddings",
+                          symbol: "⠿",
+                          disabled: !!menu.node.group,
+                          run: () => {
+                            onShowInEmbeddings(menu.node!);
+                            setMenu(null);
+                          },
+                        },
+                      ]
+                    : []),
                   ...pathActions,
                   {
                     id: "pin",

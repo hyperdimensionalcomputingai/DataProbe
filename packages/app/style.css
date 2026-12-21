@@ -3431,6 +3431,91 @@ button.primary,
 .embedding-nearest-head input {
   width: 4.5em;
 }
+.embedding-find {
+  position: relative;
+}
+.embedding-find > summary {
+  cursor: pointer;
+  padding: 5px 10px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--input);
+  color: var(--text);
+  font-size: 13px;
+  list-style: none;
+  user-select: none;
+}
+.embedding-find > summary::-webkit-details-marker {
+  display: none;
+}
+.embedding-find[open] > summary {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+.embedding-find-panel {
+  position: absolute;
+  top: calc(100% + 6px);
+  left: 0;
+  z-index: 40;
+  width: min(440px, 88vw);
+  max-height: 68vh;
+  overflow: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--panel);
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.28);
+}
+.embedding-find-quick,
+.embedding-find-results {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.embedding-find-quick input[type="search"] {
+  width: 100%;
+}
+.embedding-find-conditions {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr) auto;
+  gap: 6px;
+  align-items: center;
+}
+.embedding-find-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+.embedding-find-chips button {
+  font-size: 12px;
+  padding: 2px 8px;
+}
+.embedding-find-actions {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+}
+.embedding-suggestions,
+.embedding-match-list {
+  list-style: none;
+  margin: 0;
+  padding: 4px 0;
+  max-height: 180px;
+  overflow: auto;
+  border-top: 1px solid var(--line);
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.embedding-match-list li {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 8px;
+  align-items: baseline;
+}
 .embedding-legend {
   display: flex;
   flex-wrap: wrap;
