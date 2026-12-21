@@ -24,7 +24,8 @@ export function rpcError(body: unknown): RpcError {
 /** An engine error shows its own short text without the "Error:" prefix; anything else shows as before. */
 export function shownError(e: unknown): ShownError {
   const { kind, message, detail } = e as RpcError;
-  return kind ? { text: message, detail } : String(e);
+  if (kind) return { text: message, detail };
+  return String(e);
 }
 
 /** Known raw service errors read as plain sentences; the original text stays one click away. */

@@ -234,6 +234,7 @@ function Entities({
 }) {
   const [picked, setPicked] = useState("");
   const [sort, setSort] = useState<Sort>(null);
+  const [page, setPage] = useState(0);
   const types = useMemo(
     () => [...new Set(loaded.map((e) => e.label))].sort(),
     [loaded],
@@ -265,8 +266,19 @@ function Entities({
       compareValues(value(a), value(b), sort.descending),
     );
   }, [entities, type, sort, source]);
+  const maxPage = Math.max(0, Math.ceil(rows.length / 100) - 1);
+  const safePage = Math.min(page, maxPage);
+  const pageRows = rows.slice(safePage * 100, (safePage + 1) * 100);
   const header = (label: string, field: string) => (
-    <SortHeader label={label} field={field} sort={sort} onSort={setSort} />
+    <SortHeader
+      label={label}
+      field={field}
+      sort={sort}
+      onSort={(next) => {
+        setSort(next);
+        setPage(0);
+      }}
+    />
   );
   return (
     <>
@@ -278,6 +290,7 @@ function Entities({
             value={type}
             onChange={(e) => {
               setPicked(e.target.value);
+              setPage(0);
               if (sort?.field.startsWith("property:")) setSort(null);
             }}
           >
@@ -322,7 +335,7 @@ function Entities({
             </tr>
           </thead>
           <tbody>
-            {rows.map((n) => (
+            {pageRows.map((n) => (
               <tr key={n.id}>
                 <td>
                   <button onClick={() => onSelect(n)}>{name(n)}</button>
@@ -349,6 +362,26 @@ function Entities({
           <p className="muted padded">No {kind} in this view.</p>
         )}
       </div>
+      {rows.length > 100 && (
+        <div className="pagination">
+          <span>
+            Rows {safePage * 100 + 1}–
+            {Math.min((safePage + 1) * 100, rows.length)} of {rows.length}
+          </span>
+          <button
+            disabled={safePage === 0}
+            onClick={() => setPage(safePage - 1)}
+          >
+            Previous
+          </button>
+          <button
+            disabled={(safePage + 1) * 100 >= rows.length}
+            onClick={() => setPage(safePage + 1)}
+          >
+            Next
+          </button>
+        </div>
+      )}
     </>
   );
 }
@@ -379,6 +412,7 @@ function Records({
   // request a page belongs to.
   const accepted = result.records ?? noRecordsQuery;
   const [records, setRecords] = useState(accepted);
+  const [filterError, setFilterError] = useState("");
   const latestAccepted = useRef(accepted);
   latestAccepted.current = accepted;
   const intended = useRef(records),
@@ -396,6 +430,7 @@ function Records({
   const apply = (changes: Partial<RecordsQuery>, delay = 0) => {
     const next = { ...intended.current, ...changes };
     intended.current = sent.current = next;
+    setFilterError("");
     setRecords(next);
     clearTimeout(pending.current);
     // A rejected read (for example an invalid condition) restores the query the rows belong to.
@@ -405,6 +440,7 @@ function Records({
         sent.current = null;
         intended.current = latestAccepted.current;
         setRecords(latestAccepted.current);
+        setFilterError("Filter could not be applied; previous rows kept.");
       });
     if (delay) pending.current = setTimeout(send, delay);
     else send();
@@ -433,6 +469,7 @@ function Records({
           ? `${matched.toLocaleString()} of ${result.totalRows.toLocaleString()} rows retained`
           : `${result.totalRows.toLocaleString()} rows retained`}
         {result.truncated ? " · result limit reached" : ""}
+        {!settled && <small role="status">Updating…</small>}
         {filtered && (
           <button onClick={() => apply({ search: "", conditions: [] })}>
             Clear filters
@@ -441,7 +478,12 @@ function Records({
         <small>Select a row number for full details</small>
         <span>{result.elapsedMs} ms</span>
       </div>
-      <div className="table-scroll">
+      {filterError && (
+        <p className="muted padded" role="alert">
+          {filterError}
+        </p>
+      )}
+      <div className="table-scroll" aria-busy={!settled}>
         <table>
           <thead>
             <tr>

@@ -61,15 +61,16 @@ export function QueryPrompt({
                 type="checkbox"
                 aria-label={`No value for ${s.title || name}`}
                 checked={values[name]?.type === "null"}
-                onChange={(e) =>
+                onChange={(e) => {
+                  setError("");
                   setValues({
                     ...values,
                     [name]: {
                       type: e.target.checked ? "null" : s.type,
                       value: "",
                     },
-                  })
-                }
+                  });
+                }}
               />{" "}
               No value (null)
             </label>
@@ -86,9 +87,10 @@ export function QueryPrompt({
             min={s.min}
             max={s.max}
             disabled={values[name]?.type === "null"}
-            onChange={(value) =>
-              setValues({ ...values, [name]: { type: s.type, value } })
-            }
+            onChange={(value) => {
+              setError("");
+              setValues({ ...values, [name]: { type: s.type, value } });
+            }}
           />
           {(s.min !== undefined || s.max !== undefined) && (
             <small>

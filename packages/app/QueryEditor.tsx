@@ -212,10 +212,14 @@ export function QueryEditor({
   }, [language]);
   useEffect(() => {
     const editor = view.current;
-    if (editor && editor.state.doc.toString() !== value)
+    if (editor && editor.state.doc.toString() !== value) {
+      const sel = editor.state.selection.main;
+      const clamp = (pos: number) => Math.min(pos, value.length);
       editor.dispatch({
         changes: { from: 0, to: editor.state.doc.length, insert: value },
+        selection: { anchor: clamp(sel.anchor), head: clamp(sel.head) },
       });
+    }
   }, [value]);
   useEffect(() => {
     const editor = view.current;

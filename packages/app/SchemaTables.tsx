@@ -153,7 +153,8 @@ export function SchemaTables({
   const [hover, setHover] = useState<string | null>(null);
   const container = useRef<HTMLDivElement>(null);
   const viewRef = useRef(view),
-    movedRef = useRef(moved);
+    movedRef = useRef(moved),
+    userMovedView = useRef(false);
   viewRef.current = view;
   movedRef.current = moved;
 
@@ -206,9 +207,12 @@ export function SchemaTables({
       y: (element.clientHeight - (maxY - minY) * k) / 2 - minY * k,
     });
   }
-  useEffect(fit, [tables.length]);
+  useEffect(() => {
+    if (!userMovedView.current) fit();
+  }, [tables.length]);
 
   function zoom(factor: number, at?: Point) {
+    userMovedView.current = true;
     const element = container.current;
     const v = viewRef.current;
     const p = at ?? {
@@ -260,7 +264,10 @@ export function SchemaTables({
           [table]: { x: origin.x + dx / k, y: origin.y + dy / k },
         };
         setMoved(last);
-      } else setView((v) => ({ ...v, x: origin.x + dx, y: origin.y + dy }));
+      } else {
+        userMovedView.current = true;
+        setView((v) => ({ ...v, x: origin.x + dx, y: origin.y + dy }));
+      }
     };
     const up = () => {
       window.removeEventListener("pointermove", move);
@@ -466,8 +473,10 @@ export function SchemaTables({
                     onPointerDown={(e) => e.stopPropagation()}
                     onClick={() => setExpanded((e) => [...e, table.name])}
                     onKeyDown={(e) => {
-                      if (e.key === "Enter")
+                      if (e.key === "Enter" || e.key === " ") {
+                        e.preventDefault();
                         setExpanded((x) => [...x, table.name]);
+                      }
                     }}
                   >
                     <rect className="erd-row-bg" width={WIDTH} height={ROW} />

@@ -99,7 +99,9 @@ export function LocalTools({
     [panelText, setPanelText] = useState(""),
     [sheetResults, setSheetResults] = useState<Record<string, QueryResult>>({});
   const active = useRef<string | null>(null),
-    live = useRef(true);
+    live = useRef(true),
+    previewFrame = useRef<HTMLIFrameElement>(null),
+    readinessSeq = useRef(0);
   useEffect(() => {
     live.current = true;
     return () => {
@@ -113,24 +115,25 @@ export function LocalTools({
     };
   }, [source.sessionId]);
   async function inspect() {
+    const seq = ++readinessSeq.current;
     setBusy(true);
     setError("");
     try {
-      setResult(
-        await provider.rpc({
-          op: "source-readiness",
-          sessionId: source.sessionId,
-        }),
-      );
+      const next = await provider.rpc({
+        op: "source-readiness",
+        sessionId: source.sessionId,
+      });
+      if (live.current && readinessSeq.current === seq) setResult(next);
     } catch (e) {
-      setError(String(e));
+      if (live.current && readinessSeq.current === seq) setError(String(e));
     } finally {
-      setBusy(false);
+      if (live.current && readinessSeq.current === seq) setBusy(false);
     }
   }
   useEffect(() => {
     if (mode === "readiness") void inspect();
-  }, [mode]);
+    else readinessSeq.current++;
+  }, [mode, source.sessionId]);
   function update(next: LocalWork) {
     if (busy) return;
     setSheetResults({});
@@ -172,6 +175,11 @@ export function LocalTools({
           <button disabled={busy} onClick={inspect}>
             {busy ? "Checking exact table versions…" : "Check data access"}
           </button>
+          {busy && !result && (
+            <p className="muted" role="status">
+              Checking table versions…
+            </p>
+          )}
           {result && (
             <>
               <ul>
@@ -181,7 +189,11 @@ export function LocalTools({
                   </li>
                 ))}
               </ul>
-              {result.error && <p role="alert">{result.error}</p>}
+              {result.error && (
+                <p role="alert">
+                  <ErrorText message={result.error} />
+                </p>
+              )}
               <p>{result.mappingOrigin}</p>
               <p>{result.scope}</p>
               {result.diagnostic && <p>{result.diagnostic}</p>}
@@ -240,10 +252,14 @@ export function LocalTools({
             </button>
           </div>
           <h3>Query tabs</h3>
+          {work.tabs.length === 0 && (
+            <p className="muted">No saved query tabs yet.</p>
+          )}
           {work.tabs.map((t) => (
             <div className="local-definition" key={t.id}>
               <input
                 aria-label="Query tab name"
+                maxLength={120}
                 value={t.name}
                 onChange={(e) =>
                   update({
@@ -308,13 +324,21 @@ export function LocalTools({
             History retains definitions and diagnostics, not result rows.
             Loading does not execute a query.
           </p>
-          {work.history
-            .filter((h) =>
+          {(() => {
+            const matches = work.history.filter((h) =>
               h.query
                 .toLocaleLowerCase()
                 .includes(historyTerm.toLocaleLowerCase()),
-            )
-            .map((h) => (
+            );
+            if (matches.length === 0)
+              return (
+                <p className="muted">
+                  {work.history.length
+                    ? "No matching execution records."
+                    : "No recent executions yet."}
+                </p>
+              );
+            return matches.map((h) => (
               <details key={h.id}>
                 <summary>
                   {h.time} · {h.status} · {h.elapsedMs ?? "—"} ms ·{" "}
@@ -325,14 +349,19 @@ export function LocalTools({
                   Publication: {h.publicationId || "Standalone pinned tables"}
                 </p>
                 <pre>{h.query}</pre>
-                {h.error && <p>{h.error}</p>}
+                {h.error && (
+                  <p role="alert">
+                    <ErrorText message={h.error} />
+                  </p>
+                )}
                 <button
                   onClick={() => onQuery(h.query, h.parameters, h.language)}
                 >
                   Load execution definition
                 </button>
               </details>
-            ))}
+            ));
+          })()}
           <p>
             Execution plan/operator metrics are unavailable in the current query
             engine interface; elapsed time and retained counts are measured.
@@ -372,6 +401,9 @@ export function LocalTools({
             Views retain identities, filters, appearance/layout references and
             pinned publication identity. Query execution remains explicit.
           </p>
+          {work.views.length === 0 && (
+            <p className="muted">No saved views yet.</p>
+          )}
           {work.views.map((v) => (
             <div className="local-definition" key={v.id}>
               <strong>{v.name}</strong>
@@ -488,6 +520,7 @@ export function LocalTools({
                 <label>
                   Element title
                   <input
+                    maxLength={120}
                     value={panelTitle}
                     onChange={(e) => setPanelTitle(e.target.value)}
                   />
@@ -516,7 +549,11 @@ export function LocalTools({
                   disabled={
                     !panelTitle.trim() || (panelKind !== "text" && !queryId)
                   }
-                  onClick={() =>
+                  onClick={() => {
+                    const selectedQuery =
+                      panelKind !== "text"
+                        ? savedQueries.find((q) => q.id === queryId)
+                        : undefined;
                     update({
                       ...work,
                       sheets: work.sheets.map((s) =>
@@ -537,59 +574,58 @@ export function LocalTools({
                                       : undefined,
                                 },
                               ],
-                              parameters: {
-                                ...s.parameters,
-                                ...Object.fromEntries(
-                                  Object.entries(
-                                    formFields(
-                                      savedQueries.find(
-                                        (q) => q.id === queryId,
-                                      )!,
+                              parameters: selectedQuery
+                                ? {
+                                    ...s.parameters,
+                                    ...Object.fromEntries(
+                                      Object.entries(
+                                        formFields(selectedQuery),
+                                      ).map(([key, spec]) => [
+                                        key,
+                                        selectedQuery.parameters[key] || {
+                                          type: spec.type,
+                                          value: "",
+                                        },
+                                      ]),
                                     ),
-                                  ).map(([key, s]) => [
-                                    key,
-                                    savedQueries.find((q) => q.id === queryId)!
-                                      .parameters[key] || {
-                                      type: s.type,
-                                      value: "",
-                                    },
-                                  ]),
-                                ),
-                              },
+                                  }
+                                : s.parameters,
                             }
                           : s,
                       ),
-                    })
-                  }
+                    });
+                  }}
                 >
                   Add document element
                 </button>
               </div>
               {Object.entries(sheet.parameters).map(([key, p]) => (
-                <label key={key}>
-                  ${key} · {p.type}
-                  <input
-                    value={p.value}
-                    onChange={(e) => {
-                      setSheetResults({});
-                      update({
-                        ...work,
-                        sheets: work.sheets.map((s) =>
-                          s.id === sheet.id
-                            ? {
-                                ...s,
-                                parameters: {
-                                  ...s.parameters,
-                                  [key]: { ...p, value: e.target.value },
-                                },
-                              }
-                            : s,
-                        ),
-                      });
-                    }}
-                  />
-                </label>
+                <SheetParamInput
+                  key={`${sheet.id}:${key}`}
+                  name={key}
+                  parameter={p}
+                  onCommit={(value) => {
+                    setSheetResults({});
+                    update({
+                      ...work,
+                      sheets: work.sheets.map((s) =>
+                        s.id === sheet.id
+                          ? {
+                              ...s,
+                              parameters: {
+                                ...s.parameters,
+                                [key]: { ...p, value },
+                              },
+                            }
+                          : s,
+                      ),
+                    });
+                  }}
+                />
               ))}
+              {sheet.panels.length === 0 && (
+                <p className="muted">No elements in this document yet.</p>
+              )}
               {sheet.panels.map((p, i) => (
                 <div className="local-definition" key={p.id}>
                   <strong>{p.title}</strong>
@@ -708,10 +744,7 @@ export function LocalTools({
                 </button>
                 <button
                   onClick={() => {
-                    const frame = document.querySelector<HTMLIFrameElement>(
-                      "iframe.output-sheet-preview",
-                    );
-                    frame?.contentWindow?.print();
+                    previewFrame.current?.contentWindow?.print();
                   }}
                 >
                   Print / save PDF
@@ -772,6 +805,7 @@ export function LocalTools({
                 sampled queries remain sample counts.
               </p>
               <iframe
+                ref={previewFrame}
                 className="output-sheet-preview"
                 title="Local output document preview"
                 srcDoc={html}
@@ -781,5 +815,35 @@ export function LocalTools({
         </>
       )}
     </div>
+  );
+}
+
+/** Buffers sheet parameter edits locally so results clear and validate only on commit. */
+function SheetParamInput({
+  name,
+  parameter,
+  onCommit,
+}: {
+  name: string;
+  parameter: { type: string; value: string };
+  onCommit: (value: string) => void;
+}) {
+  const [draft, setDraft] = useState(parameter.value);
+  useEffect(() => setDraft(parameter.value), [parameter.value]);
+  const commit = () => {
+    if (draft !== parameter.value) onCommit(draft);
+  };
+  return (
+    <label>
+      ${name} · {parameter.type}
+      <input
+        value={draft}
+        onChange={(e) => setDraft(e.target.value)}
+        onBlur={commit}
+        onKeyDown={(e) => {
+          if (e.key === "Enter") commit();
+        }}
+      />
+    </label>
   );
 }

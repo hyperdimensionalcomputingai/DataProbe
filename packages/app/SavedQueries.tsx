@@ -199,9 +199,10 @@ export function SavedQueries({
                   autoFocus
                   maxLength={80}
                   value={editing.name}
-                  onChange={(event) =>
-                    setEditing({ ...editing, name: event.target.value })
-                  }
+                  onChange={(event) => {
+                    setError("");
+                    setEditing({ ...editing, name: event.target.value });
+                  }}
                   onKeyDown={(event) => {
                     if (event.key === "Enter") save();
                     if (event.key === "Escape") setEditing(null);
@@ -212,12 +213,13 @@ export function SavedQueries({
                 Language
                 <select
                   value={editing.language || "cypher"}
-                  onChange={(e) =>
+                  onChange={(e) => {
+                    setError("");
                     setEditing({
                       ...editing,
                       language: e.target.value as QueryLanguage,
-                    })
-                  }
+                    });
+                  }}
                 >
                   <option value="cypher">Cypher</option>
                   <option value="sql">SQL</option>
@@ -228,18 +230,20 @@ export function SavedQueries({
                 <textarea
                   rows={5}
                   value={editing.query}
-                  onChange={(event) =>
-                    setEditing({ ...editing, query: event.target.value })
-                  }
+                  onChange={(event) => {
+                    setError("");
+                    setEditing({ ...editing, query: event.target.value });
+                  }}
                 />
               </label>
               <label>
                 Query availability
                 <select
                   value={editing.nodeType || ""}
-                  onChange={(e) =>
-                    setEditing({ ...editing, nodeType: e.target.value || null })
-                  }
+                  onChange={(e) => {
+                    setError("");
+                    setEditing({ ...editing, nodeType: e.target.value || null });
+                  }}
                 >
                   <option value="">Global · stage menu</option>
                   {nodeTypes.map((label) => (
@@ -502,7 +506,7 @@ export function SavedQueries({
         {queries.map((item) => (
           <div className="saved-query-row" key={item.id}>
             <div className="saved-query-main">
-              <strong>{item.name}</strong>
+              <strong title={item.name}>{item.name}</strong>
               <small>
                 {item.language === "sql" ? "SQL · " : ""}
                 {item.nodeType ? `${item.nodeType} nodes` : "Global"}
