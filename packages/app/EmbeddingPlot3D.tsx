@@ -888,6 +888,24 @@ const EmbeddingPlot3D = forwardRef<EmbeddingPlot3DHandle, Props>(
       const syncGeometry = () => {
         const list = nodesRef.current;
         const count = list.length;
+        if (count > 0 && positions.length === count * 3 && sizes.length === count) {
+          let same = true;
+          for (let i = 0; i < count; i++) {
+            const n = list[i];
+            if (
+              positions[i * 3] !== n.x ||
+              positions[i * 3 + 1] !== n.y ||
+              positions[i * 3 + 2] !== n.z
+            ) {
+              same = false;
+              break;
+            }
+          }
+          if (same) {
+            syncVisualState();
+            return;
+          }
+        }
         hoveredIdxRef.current = -1;
         setHoverTip(null);
 

@@ -154,6 +154,7 @@ export function EmbeddingView({
   const view = useRef<any>(null);
   const view3d = useRef<EmbeddingPlot3DHandle>(null);
   const hovered2d = useRef<number | null>(null);
+  const hasFittedRef = useRef<Summary | null>(null);
   const [size, setSize] = useState({ width: 0, height: 0 });
   const [tokens, setTokens] = useState({
     accent: "#f2b088",
@@ -243,15 +244,20 @@ export function EmbeddingView({
     // Read after the parent's theme effect updates :root[data-theme].
     readTokens();
     const raf = requestAnimationFrame(readTokens);
+    return () => {
+      cancelAnimationFrame(raf);
+    };
+  }, [theme, data]);
+
+  useEffect(() => {
+    const element = box.current;
+    if (!element) return;
     const observer = new ResizeObserver(() =>
       setSize({ width: element.clientWidth, height: element.clientHeight }),
     );
     observer.observe(element);
-    return () => {
-      cancelAnimationFrame(raf);
-      observer.disconnect();
-    };
-  }, [theme, data]);
+    return () => observer.disconnect();
+  }, []);
 
   const near = useMemo(
     () => new Set((row?.nearest ?? []).map((n) => n.i)),
@@ -340,35 +346,59 @@ export function EmbeddingView({
   useLayoutEffect(() => {
     if (menu === undefined || menu !== selected) return;
     let frame = 0;
+    let lastLeft = Number.NaN;
+    let lastTop = Number.NaN;
+    let lastVisible: boolean | null = null;
+    const padX = 118;
+    const padTop = 118;
+    const padBottom = 118;
     const track = () => {
       const anchor = menuAnchor.current,
         stage = box.current;
       if (anchor?.parentElement && stage) {
-        let at: { x: number; y: number } | null = null;
-        if (mode === "3d") at = view3d.current?.screenPosition(menu) ?? null;
+        let pos: { x: number; y: number } | null = null;
+        if (mode === "3d") pos = view3d.current?.screenPosition(menu) ?? null;
         else {
-          const n = graph.nodes.find((m) => m.id === menu);
-          if (n && view.current) at = view.current.graph2ScreenCoords(n.x, n.y);
+          const n = at.get(menu);
+          if (n && view.current)
+            pos = view.current.graph2ScreenCoords(n.x, n.y);
         }
         const outer = stage.getBoundingClientRect(),
           parent = anchor.parentElement.getBoundingClientRect();
         const inside =
-          at &&
-          at.x >= 0 &&
-          at.y >= 0 &&
-          at.x <= outer.width &&
-          at.y <= outer.height;
-        anchor.style.visibility = inside ? "visible" : "hidden";
-        if (at && inside) {
-          anchor.style.left = `${outer.left - parent.left + at.x}px`;
-          anchor.style.top = `${outer.top - parent.top + at.y}px`;
+          !!pos &&
+          pos.x >= 0 &&
+          pos.y >= 0 &&
+          pos.x <= outer.width &&
+          pos.y <= outer.height;
+        if (inside !== lastVisible) {
+          anchor.style.visibility = inside ? "visible" : "hidden";
+          lastVisible = inside;
+        }
+        if (pos && inside) {
+          const minX = Math.min(padX, outer.width / 2);
+          const maxX = Math.max(outer.width - padX, minX);
+          const minY = Math.min(padTop, outer.height / 2);
+          const maxY = Math.max(outer.height - padBottom, minY);
+          const clampedX = Math.min(Math.max(pos.x, minX), maxX);
+          const clampedY = Math.min(Math.max(pos.y, minY), maxY);
+          const left = Math.round(outer.left - parent.left + clampedX);
+          const top = Math.round(outer.top - parent.top + clampedY);
+          if (left !== lastLeft) {
+            anchor.style.left = `${left}px`;
+            lastLeft = left;
+          }
+          if (top !== lastTop) {
+            anchor.style.top = `${top}px`;
+            lastTop = top;
+          }
         }
       }
       frame = requestAnimationFrame(track);
     };
     track();
     return () => cancelAnimationFrame(frame);
-  }, [menu, selected, mode, graph]);
+  }, [menu, selected, mode, at]);
 
   if (!columns.length)
     return (
@@ -441,7 +471,11 @@ export function EmbeddingView({
     nodeRelSize: 2,
     enableNodeDrag: false,
     cooldownTicks: 1,
-    onEngineStop: () => requestAnimationFrame(fit),
+    onEngineStop: () => {
+      if (hasFittedRef.current === data) return;
+      hasFittedRef.current = data ?? null;
+      requestAnimationFrame(fit);
+    },
     onNodeClick: (n: { id?: string | number }) => pick(n.id as number),
     onBackgroundClick: () => setSelected(undefined),
   };
@@ -495,7 +529,10 @@ export function EmbeddingView({
                 key={option}
                 type="button"
                 aria-pressed={mode === option}
-                onClick={() => setMode(option)}
+                onClick={() => {
+                  hasFittedRef.current = null;
+                  setMode(option);
+                }}
               >
                 {option.toUpperCase()}
               </button>
@@ -929,10 +966,12 @@ export function EmbeddingView({
                       ctx.font = `${isSel ? "600 " : ""}${fontSize}px system-ui, sans-serif`;
                       const y = n.y + r * (isSel ? 1.68 : 1.32) + 2.5 / scale;
                       const half = ctx.measureText(n.name).width / 2;
-                      const x1 = m.a * (n.x - half) + m.e - 3 * px;
-                      const x2 = m.a * (n.x + half) + m.e + 3 * px;
-                      const y1 = m.d * y + m.f - px;
-                      const y2 = m.d * (y + fontSize) + m.f + px;
+                      const padX = isSel ? 6 * px : 4 * px;
+                      const padY = isSel ? 3 * px : 2 * px;
+                      const x1 = m.a * (n.x - half) + m.e - padX;
+                      const x2 = m.a * (n.x + half) + m.e + padX;
+                      const y1 = m.d * y + m.f - padY;
+                      const y2 = m.d * (y + fontSize) + m.f + padY;
                       if (
                         x2 < 0 ||
                         y2 < 0 ||
@@ -950,7 +989,12 @@ export function EmbeddingView({
                       ctx.lineWidth = 3 / scale;
                       ctx.lineJoin = "round";
                       ctx.strokeStyle = strokeCol;
-                      ctx.globalAlpha = named ? 1 : others;
+                      const dialOpenOnOther = menu !== undefined && !isSel;
+                      ctx.globalAlpha = dialOpenOnOther
+                        ? (named ? 0.35 : others * 0.25)
+                        : named
+                          ? 1
+                          : others;
                       ctx.strokeText(n.name, n.x, y);
                       ctx.fillStyle = named ? labelMain : labelMuted;
                       ctx.fillText(n.name, n.x, y);
