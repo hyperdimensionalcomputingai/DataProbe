@@ -481,8 +481,7 @@ impl Space {
         }
         let use_name = self.name_column.as_deref() == Some(column);
         if !use_name {
-            let cached =
-                matches!(&*self.cached_text.lock().unwrap(), Some((c, _)) if c == column);
+            let cached = matches!(&*self.cached_text.lock().unwrap(), Some((c, _)) if c == column);
             if !cached {
                 let vals = self.read_text_column(column).await?;
                 *self.cached_text.lock().unwrap() = Some((column.to_string(), vals));
@@ -584,7 +583,9 @@ impl Space {
                 let row = offsets.value(r);
                 let vals = conditions
                     .iter()
-                    .map(|c| crate::values::value(batch.column_by_name(&c.field).unwrap().as_ref(), r))
+                    .map(|c| {
+                        crate::values::value(batch.column_by_name(&c.field).unwrap().as_ref(), r)
+                    })
                     .collect();
                 kept.push((row, vals));
             }
@@ -1204,10 +1205,27 @@ mod tests {
             compile_filter(&schema, &allowed, &[cond("name", RowOperator::Null, "")]).unwrap(),
             "`name` IS NULL"
         );
-        assert!(compile_filter(&schema, &allowed, &[cond("year", RowOperator::Equals, "abc")]).is_err());
-        assert!(compile_filter(&schema, &allowed, &[cond("year", RowOperator::Contains, "2")]).is_err());
-        assert!(compile_filter(&schema, &allowed, &[cond("active", RowOperator::Equals, "yes")]).is_err());
-        assert!(compile_filter(&schema, &allowed, &[cond("missing", RowOperator::Null, "")]).is_err());
+        assert!(compile_filter(
+            &schema,
+            &allowed,
+            &[cond("year", RowOperator::Equals, "abc")]
+        )
+        .is_err());
+        assert!(compile_filter(
+            &schema,
+            &allowed,
+            &[cond("year", RowOperator::Contains, "2")]
+        )
+        .is_err());
+        assert!(compile_filter(
+            &schema,
+            &allowed,
+            &[cond("active", RowOperator::Equals, "yes")]
+        )
+        .is_err());
+        assert!(
+            compile_filter(&schema, &allowed, &[cond("missing", RowOperator::Null, "")]).is_err()
+        );
     }
 
     #[tokio::test]
@@ -1224,7 +1242,10 @@ mod tests {
             ArrowField::new("tag", DataType::Utf8, true),
             ArrowField::new(
                 "embedding",
-                DataType::FixedSizeList(Arc::new(ArrowField::new("item", DataType::Float32, false)), d),
+                DataType::FixedSizeList(
+                    Arc::new(ArrowField::new("item", DataType::Float32, false)),
+                    d,
+                ),
                 false,
             ),
         ]));
@@ -1245,7 +1266,11 @@ mod tests {
         let mut flat = Vec::with_capacity(n * d as usize);
         for i in 0..n {
             for j in 0..d as usize {
-                flat.push(if j == (i % d as usize) { 1.0 } else { 0.1 * (i as f32) });
+                flat.push(if j == (i % d as usize) {
+                    1.0
+                } else {
+                    0.1 * (i as f32)
+                });
             }
         }
         let batch = RecordBatch::try_new(
@@ -1254,7 +1279,11 @@ mod tests {
                 Arc::new(Int32Array::from_iter_values(0..n as i32)),
                 Arc::new(StringArray::from(names)),
                 Arc::new(StringArray::from_iter_values((0..n).map(|i| {
-                    if i % 2 == 0 { "even" } else { "odd" }
+                    if i % 2 == 0 {
+                        "even"
+                    } else {
+                        "odd"
+                    }
                 }))),
                 Arc::new(
                     FixedSizeListArray::try_new(

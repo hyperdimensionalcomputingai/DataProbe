@@ -901,7 +901,11 @@ const EmbeddingPlot3D = forwardRef<EmbeddingPlot3DHandle, Props>(
       const syncGeometry = () => {
         const list = nodesRef.current;
         const count = list.length;
-        if (count > 0 && positions.length === count * 3 && sizes.length === count) {
+        if (
+          count > 0 &&
+          positions.length === count * 3 &&
+          sizes.length === count
+        ) {
           let same = true;
           for (let i = 0; i < count; i++) {
             const n = list[i];

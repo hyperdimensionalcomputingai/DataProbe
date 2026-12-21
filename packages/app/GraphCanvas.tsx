@@ -892,7 +892,10 @@ export function GraphCanvas({
     if (scopeChanged || relayoutChanged || becameNonEmpty) {
       initiallyFitted.current = false;
     }
-    if (dragged.current || (initiallyFitted.current && !scopeChanged && !relayoutChanged))
+    if (
+      dragged.current ||
+      (initiallyFitted.current && !scopeChanged && !relayoutChanged)
+    )
       return;
     const frame = requestAnimationFrame(() => fitGraph());
     return () => cancelAnimationFrame(frame);

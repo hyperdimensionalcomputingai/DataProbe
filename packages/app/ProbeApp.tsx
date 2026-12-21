@@ -38,10 +38,7 @@ import {
   faEraser,
   faBraille,
 } from "@fortawesome/free-solid-svg-icons";
-import {
-  EmbeddingView,
-  type EmbeddingFocusRequest,
-} from "./EmbeddingView";
+import { EmbeddingView, type EmbeddingFocusRequest } from "./EmbeddingView";
 import { NavTooltip } from "./NavTooltip";
 import { embeddingColumns, embeddingDimension } from "./embeddings";
 import type {

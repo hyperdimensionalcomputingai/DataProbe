@@ -1025,9 +1025,7 @@ export function EmbeddingView({
                   {finding && (
                     <button
                       type="button"
-                      onClick={() =>
-                        void rpc("cancel", { requestId: finding })
-                      }
+                      onClick={() => void rpc("cancel", { requestId: finding })}
                     >
                       Cancel
                     </button>
@@ -1502,7 +1500,9 @@ export function EmbeddingView({
                       ctx.strokeStyle = strokeCol;
                       const dialOpenOnOther = menu !== undefined && !isSel;
                       ctx.globalAlpha = dialOpenOnOther
-                        ? (named ? 0.35 : others * 0.25)
+                        ? named
+                          ? 0.35
+                          : others * 0.25
                         : named
                           ? 1
                           : others;
