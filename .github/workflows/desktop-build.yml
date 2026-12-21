@@ -5,8 +5,8 @@ on:
   push:
     tags: ['v*']
   schedule:
-    # Mondays 03:00 UTC: builds and self-tests installers as workflow artifacts; publishes nothing.
-    - cron: '0 3 * * 1'
+    # Tuesdays 05:17 UTC: builds and self-tests installers as workflow artifacts; publishes nothing.
+    - cron: '17 5 * * 2'
   workflow_dispatch:
     inputs:
       mode:
