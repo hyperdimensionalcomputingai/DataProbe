@@ -239,6 +239,7 @@ export function graphBounds(
   };
   for (const node of nodes) include(node.x, node.y, node.radius);
   for (const { source, target, controls } of links) {
+    if (!controls?.length) continue;
     if (
       source.x === undefined ||
       source.y === undefined ||
@@ -246,12 +247,12 @@ export function graphBounds(
       target.y === undefined
     )
       continue;
-    for (let i = 0; i <= 64; i++) {
+    for (let i = 0; i <= 32; i++) {
       const point = linkPoint(
         { x: source.x, y: source.y },
         { x: target.x, y: target.y },
         controls,
-        i / 64,
+        i / 32,
       );
       include(point.x, point.y);
     }

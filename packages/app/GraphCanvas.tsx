@@ -149,9 +149,13 @@ function hash(id: string): number {
   for (let i = 0; i < id.length; i++) h = (h * 31 + id.charCodeAt(i)) | 0;
   return Math.abs(h);
 }
+const textWidthCache = new Map<string, number>();
 /** Width of label text in pixels; estimated where no canvas is available, as in tests. */
 function textWidth(text: string, size: number) {
   if (!text) return 0;
+  const key = `${size}:${text}`;
+  const cached = textWidthCache.get(key);
+  if (cached !== undefined) return cached;
   if (measureContext === undefined) {
     try {
       measureContext = document.createElement("canvas").getContext("2d");
@@ -159,9 +163,15 @@ function textWidth(text: string, size: number) {
       measureContext = null;
     }
   }
-  if (!measureContext) return text.length * size * 0.55;
-  measureContext.font = `${size}px "Source Sans 3 Variable", system-ui`;
-  return measureContext.measureText(text).width;
+  const width = !measureContext
+    ? text.length * size * 0.55
+    : (() => {
+        measureContext.font = `${size}px "Source Sans 3 Variable", system-ui`;
+        return measureContext.measureText(text).width;
+      })();
+  if (textWidthCache.size > 2000) textWidthCache.clear();
+  textWidthCache.set(key, width);
+  return width;
 }
 
 function badgeRadius(
@@ -392,6 +402,21 @@ export function GraphCanvas({
       emittedPins.current.scope === positionScope
     )
       return;
+    const current = positions.current[positionScope];
+    if (current) {
+      const nextKeys = Object.keys(restoredPositions);
+      const currKeys = Object.keys(current);
+      if (
+        nextKeys.length === currKeys.length &&
+        nextKeys.every(
+          (k) =>
+            current[k] &&
+            current[k].x === restoredPositions[k].x &&
+            current[k].y === restoredPositions[k].y,
+        )
+      )
+        return;
+    }
     localStorage.setItem(
       `graph-layout:${positionScope}`,
       JSON.stringify(restoredPositions),
@@ -765,8 +790,12 @@ export function GraphCanvas({
       duration,
     );
   }
-  function fitGraph(duration = 0) {
-    if (onMap) return fitMap(duration);
+  function fitGraph(duration = 0): boolean {
+    if (onMap) {
+      fitMap(duration);
+      return true;
+    }
+    if (!api.current || size.width <= 0 || size.height <= 0) return false;
     const bounds = graphBounds(
       (data.nodes as Node[]).map((node) => ({
         x: node.x ?? NaN,
@@ -779,7 +808,7 @@ export function GraphCanvas({
         controls: link.__controlPoints,
       })),
     );
-    if (!bounds) return;
+    if (!bounds) return false;
     // Short canvases wrap the controls. Leave room for their actual width
     // and for two lines of text, while keeping half the height for the graph.
     const controls =
@@ -790,12 +819,12 @@ export function GraphCanvas({
       Math.max(72, size.height / 4),
       size.height / 2,
     );
-    api.current?.centerAt(
+    api.current.centerAt(
       (bounds.left + bounds.right) / 2,
       (bounds.top + bounds.bottom) / 2,
       duration,
     );
-    api.current?.zoom(
+    api.current.zoom(
       Math.min(
         Math.max(1, size.width - 2 * side) /
           Math.max(1, bounds.right - bounds.left),
@@ -804,27 +833,67 @@ export function GraphCanvas({
       ),
       duration,
     );
+    return true;
   }
   useEffect(() => {
     dragged.current = false;
-    const observer = new ResizeObserver(([entry]) =>
-      setSize({
+    let frame = 0;
+    let initialized = false;
+    let pending: { width: number; height: number } | null = null;
+    const observer = new ResizeObserver(([entry]) => {
+      const next = {
         width: entry.contentRect.width,
         height: entry.contentRect.height,
-      }),
-    );
+      };
+      if (!initialized && next.width > 0 && next.height > 0) {
+        initialized = true;
+        setSize(next);
+        return;
+      }
+      pending = next;
+      if (!frame) {
+        frame = requestAnimationFrame(() => {
+          frame = 0;
+          if (pending) {
+            const latest = pending;
+            pending = null;
+            setSize((prev) =>
+              prev.width === latest.width && prev.height === latest.height
+                ? prev
+                : latest,
+            );
+          }
+        });
+      }
+    });
     if (container.current) observer.observe(container.current);
-    return () => observer.disconnect();
+    return () => {
+      if (frame) cancelAnimationFrame(frame);
+      observer.disconnect();
+    };
   }, []);
   useEffect(() => {
     basemap.current?.resize();
     syncMap();
   }, [size.width, size.height]);
+  const lastFitScope = useRef(positionScope);
+  const lastFitRelayouts = useRef(relayouts);
+  const lastFitEmpty = useRef(data.nodes.length === 0);
   useEffect(() => {
-    initiallyFitted.current = false;
+    const scopeChanged = lastFitScope.current !== positionScope;
+    const relayoutChanged = lastFitRelayouts.current !== relayouts;
+    const becameNonEmpty = lastFitEmpty.current && data.nodes.length > 0;
+    lastFitScope.current = positionScope;
+    lastFitRelayouts.current = relayouts;
+    lastFitEmpty.current = data.nodes.length === 0;
+    if (scopeChanged || relayoutChanged || becameNonEmpty) {
+      initiallyFitted.current = false;
+    }
+    if (dragged.current || (initiallyFitted.current && !scopeChanged && !relayoutChanged))
+      return;
     const frame = requestAnimationFrame(() => fitGraph());
     return () => cancelAnimationFrame(frame);
-  }, [data, size.width, size.height, reduced]);
+  }, [data, size.width, size.height, positionScope, relayouts, reduced]);
   // ForceGraph mounts only once the container has a size, so the forces wait for it.
   const mounted = size.width > 0 && size.height > 0;
   useEffect(() => {
@@ -896,6 +965,7 @@ export function GraphCanvas({
     // ForceGraph already starts a short run, and only they are free to move.
     if (fullLayout.current) {
       fullLayout.current = false;
+      initiallyFitted.current = false;
       api.current?.d3ReheatSimulation();
     }
   }, [data, layout, nodeDistance, sizeSignature, mounted]);
@@ -1016,7 +1086,7 @@ export function GraphCanvas({
   }
   function centerMenu(node: Node) {
     const { x, y } = marker(node);
-    api.current?.centerAt(x, y, 0);
+    api.current?.centerAt(x, y, reduced ? 0 : 180);
   }
   function openMenu(node: Node | undefined, event: MouseEvent) {
     event.preventDefault();
@@ -1396,8 +1466,8 @@ export function GraphCanvas({
                 Math.abs(a.y - b.y) < 1,
             });
           }}
-          warmupTicks={layout !== "force" ? 0 : reduced ? 80 : 40}
-          cooldownTicks={layout !== "force" ? 0 : reduced ? 0 : 100}
+          warmupTicks={layout !== "force" ? 0 : reduced ? 80 : 120}
+          cooldownTicks={layout !== "force" ? 0 : reduced ? 0 : 30}
           onRenderFramePre={(_, scale) => {
             zoomScale.current = scale;
             labelCells.current.clear();
@@ -1475,13 +1545,11 @@ export function GraphCanvas({
           }}
           onEngineTick={() => {
             positionGroupMembers(data.nodes);
-            if (
-              !dragged.current &&
-              !initiallyFitted.current &&
-              performance.now() - lastFit.current > 50
-            ) {
-              fitGraph();
-              lastFit.current = performance.now();
+            if (!dragged.current && !initiallyFitted.current) {
+              if (fitGraph(0)) {
+                lastFit.current = performance.now();
+                initiallyFitted.current = true;
+              }
             }
           }}
           onEngineStop={() => {
@@ -1497,8 +1565,12 @@ export function GraphCanvas({
                   positions.current[positionScope] ?? {},
                 ),
               };
-            if (!dragged.current) fitGraph();
-            initiallyFitted.current = true;
+            if (!dragged.current) {
+              if (fitGraph(0)) {
+                lastFit.current = performance.now();
+                initiallyFitted.current = true;
+              }
+            }
           }}
           onNodeDrag={(node) => {
             dragged.current = true;
