@@ -144,7 +144,7 @@ function systemTheme(): "light" | "dark" {
   }
 }
 const NEIGHBOR_LIMIT_NOTE =
-  "Neighbor results are bounded by 100 paths and the configured graph budget; additional relationships may exist.";
+  "Bounded by 100 paths and graph budget; more relationships may exist";
 /** The node and edge ids an expansion added to the graph. */
 function addedIds(before: Graph, next: Graph) {
   const nodes = new Set(before.nodes.map((n) => n.id)),
@@ -1336,7 +1336,11 @@ export function ProbeApp({ provider }: { provider: Provider }) {
         setGraphSearch("");
         setPropertyRules([]);
       }
-      if (incoming.truncated || next.truncated) setError(NEIGHBOR_LIMIT_NOTE);
+      if (incoming.truncated)
+        setExpandNote({
+          graph: next,
+          text: NEIGHBOR_LIMIT_NOTE,
+        });
     } catch (e) {
       if (ticket === generation.current) setError(String(e));
     } finally {
@@ -1417,10 +1421,9 @@ export function ProbeApp({ provider }: { provider: Provider }) {
           const rest = entities.filter((e) => !added[e.id]).length;
           setExpandNote({
             graph: graphRef.current,
-            text: `Expanded ${done} of ${todo.length} selected nodes${rest ? ` · ${rest} not expanded, run again for the rest` : ""}`,
+            text: `Expanded ${done} of ${todo.length} selected nodes${rest ? ` · ${rest} not expanded, run again for the rest` : ""}${truncated ? ` · ${NEIGHBOR_LIMIT_NOTE}` : ""}`,
           });
         }
-        if (truncated) setError(NEIGHBOR_LIMIT_NOTE);
       }
     }
   }
