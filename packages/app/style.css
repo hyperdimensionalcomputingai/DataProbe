@@ -3433,16 +3433,15 @@ button.primary,
 }
 .embedding-find {
   position: relative;
-}
-.embedding-search-wrap {
-  display: inline-flex;
-  align-items: center;
-  gap: 8px;
+  flex: 1 1 220px;
+  max-width: 340px;
+  min-width: 160px;
 }
 .embedding-search-box {
   position: relative;
-  display: inline-flex;
+  display: flex;
   align-items: center;
+  width: 100%;
 }
 .embedding-search-icon {
   position: absolute;
@@ -3452,9 +3451,26 @@ button.primary,
   pointer-events: none;
 }
 .embedding-search-input {
-  width: clamp(180px, 22vw, 280px);
+  width: 100%;
   padding-left: 30px;
-  padding-right: 26px;
+  padding-right: 28px;
+}
+.embedding-search-input-with-count {
+  padding-right: 112px;
+}
+/* Suppress native search clear button so only our custom clear control appears. */
+.embedding-search-input::-webkit-search-cancel-button,
+.embedding-search-input::-webkit-search-decoration {
+  -webkit-appearance: none;
+  appearance: none;
+  display: none;
+}
+.embedding-search-count {
+  position: absolute;
+  right: 28px;
+  white-space: nowrap;
+  pointer-events: none;
+  font-size: 11px;
 }
 .embedding-search-clear {
   position: absolute;
@@ -3469,9 +3485,6 @@ button.primary,
 .embedding-search-clear:hover {
   color: var(--text);
   background: transparent;
-}
-.embedding-search-count {
-  white-space: nowrap;
 }
 .embedding-find-trigger[aria-expanded="true"] {
   border-color: var(--accent);

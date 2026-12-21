@@ -54,6 +54,7 @@ export const pointNodeId = (p: Pick<FindPoint, "i" | "row">): number =>
 const number = (n: number) => n.toLocaleString();
 const formatCell = (v: unknown): string =>
   v === null || v === undefined ? "(null)" : String(v);
+const MAX_CONDITIONS = 10;
 
 export function EmbeddingFind({
   spaceKey,
@@ -103,17 +104,20 @@ export function EmbeddingFind({
   const [draftValue, setDraftValue] = useState("");
   const [finding, setFinding] = useState<string>();
   const [findError, setFindError] = useState<ShownError>();
-  const [committedText, setCommittedText] = useState("");
-  const [committedColumn, setCommittedColumn] = useState("");
 
   const rootRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLInputElement>(null);
+  const listRef = useRef<HTMLUListElement>(null);
+  // Single request identity for in-flight whole-table searches; clearing/invalidating
+  // bumps it immediately so late responses can never touch selection, camera, or UI.
   const findIdRef = useRef<string | undefined>(undefined);
   const suggestSeqRef = useRef(0);
   const handledNonceRef = useRef<number | undefined>(undefined);
   const prevClearNonceRef = useRef(clearNonce);
   const spaceKeyRef = useRef(spaceKey);
   spaceKeyRef.current = spaceKey;
+  const activeFindRef = useRef(activeFind);
+  activeFindRef.current = activeFind;
 
   const cancelFind = () => {
     if (findIdRef.current) {
@@ -123,18 +127,27 @@ export function EmbeddingFind({
     setFinding(undefined);
   };
 
-  const resetAll = (notifyParent: boolean) => {
-    cancelFind();
+  const clearSuggestions = () => {
     suggestSeqRef.current += 1;
     setSuggestions([]);
     setMoreSuggestions(false);
     setSuggestionsSettled(false);
     setActiveSuggestion(-1);
+  };
+
+  // Unconditionally invalidate any pending or committed search results.
+  const invalidateResults = () => {
+    cancelFind();
+    setFindError(undefined);
+    if (activeFindRef.current) onResults(undefined);
+  };
+
+  const resetAll = (notifyParent: boolean) => {
+    cancelFind();
+    clearSuggestions();
     setFindError(undefined);
     setConditions([]);
     setSearchText("");
-    setCommittedText("");
-    setCommittedColumn("");
     if (notifyParent) onResults(undefined);
   };
 
@@ -172,19 +185,22 @@ export function EmbeddingFind({
       document.removeEventListener("pointerdown", onPointerDown, true);
   }, [open]);
 
+  // Keep the keyboard-highlighted suggestion scrolled into view.
+  useEffect(() => {
+    if (activeSuggestion < 0) return;
+    const el = listRef.current?.querySelector<HTMLElement>(
+      `[data-suggestion-index="${activeSuggestion}"]`,
+    );
+    el?.scrollIntoView?.({ block: "nearest" });
+  }, [activeSuggestion]);
+
   // Debounced quick-search suggestions over loaded rows only (no whole-table scan).
   useEffect(() => {
     const trimmed = searchText.trim();
     if (!searchColumn || !trimmed) {
-      suggestSeqRef.current += 1;
-      setSuggestions([]);
-      setMoreSuggestions(false);
-      setSuggestionsSettled(false);
-      setActiveSuggestion(-1);
+      clearSuggestions();
       return;
     }
-    setSuggestionsSettled(false);
-    setActiveSuggestion(-1);
     const seq = ++suggestSeqRef.current;
     const key = spaceKey;
     const timer = window.setTimeout(() => {
@@ -207,12 +223,6 @@ export function EmbeddingFind({
     };
   }, [spaceKey, searchColumn, searchText]);
 
-  const invalidateStaleResults = () => {
-    cancelFind();
-    setFindError(undefined);
-    if (activeFind) onResults(undefined);
-  };
-
   const runFind = (
     quickText: string,
     quickColumn: string,
@@ -233,13 +243,7 @@ export function EmbeddingFind({
       return;
     }
     cancelFind();
-    suggestSeqRef.current += 1;
-    setSuggestions([]);
-    setMoreSuggestions(false);
-    setSuggestionsSettled(false);
-    setActiveSuggestion(-1);
-    setCommittedText(trimmed);
-    setCommittedColumn(trimmed ? quickColumn : "");
+    clearSuggestions();
     const key = spaceKey;
     const requestId = crypto.randomUUID();
     findIdRef.current = requestId;
@@ -287,101 +291,107 @@ export function EmbeddingFind({
   }, [focusRequest, target.table, target.column]);
 
   const hasTextColumns = textColumns.length > 0;
-  const hasDraft =
-    searchText.trim().length > 0 || conditions.length > 0 || !!activeFind;
-  const isStaleQuick =
-    !!activeFind &&
-    (searchText.trim() !== committedText ||
-      (committedText !== "" && searchColumn !== committedColumn));
-  const shownFind = isStaleQuick ? undefined : activeFind;
   const trimmedQuery = searchText.trim();
-  const hasQuickHint = hasTextColumns && trimmedQuery.length > 0 && !shownFind;
+  const maxExtraConditions = trimmedQuery ? MAX_CONDITIONS - 1 : MAX_CONDITIONS;
+  const hasDraft =
+    trimmedQuery.length > 0 || conditions.length > 0 || !!activeFind;
+  const hasQuickHint =
+    hasTextColumns && trimmedQuery.length > 0 && !activeFind && !finding;
 
   const pickSuggestion = (s: Suggestion) => {
+    invalidateResults();
+    clearSuggestions();
     onPickPoint(s.i);
-    setSuggestions([]);
-    setMoreSuggestions(false);
-    setSuggestionsSettled(false);
-    setActiveSuggestion(-1);
     setOpen(false);
   };
 
-  const countLabel = shownFind
-    ? `${number(shownFind.total)} ${shownFind.total === 1 ? "match" : "matches"}`
+  const countLabel = activeFind
+    ? `${number(activeFind.total)} ${activeFind.total === 1 ? "match" : "matches"}`
     : undefined;
+  const listId = "embedding-suggestions-list";
 
   return (
     <div ref={rootRef} className="embedding-find">
       {hasTextColumns ? (
-        <div className="embedding-search-wrap">
-          <div className="embedding-search-box">
-            <FontAwesomeIcon
-              icon={faMagnifyingGlass}
-              className="embedding-search-icon"
-              aria-hidden="true"
-            />
-            <input
-              ref={inputRef}
-              type="search"
-              className="embedding-search-input"
-              aria-label="Search"
-              placeholder="Search"
-              value={searchText}
-              onFocus={() => setOpen(true)}
-              onClick={() => setOpen(true)}
-              onChange={(e) => {
-                const next = e.target.value;
-                setSearchText(next);
+        <div className="embedding-search-box">
+          <FontAwesomeIcon
+            icon={faMagnifyingGlass}
+            className="embedding-search-icon"
+            aria-hidden="true"
+          />
+          <input
+            ref={inputRef}
+            type="search"
+            role="combobox"
+            aria-expanded={open}
+            aria-autocomplete="list"
+            aria-controls={suggestions.length > 0 ? listId : undefined}
+            aria-activedescendant={
+              activeSuggestion >= 0
+                ? `embedding-suggestion-${activeSuggestion}`
+                : undefined
+            }
+            className={
+              countLabel
+                ? "embedding-search-input embedding-search-input-with-count"
+                : "embedding-search-input"
+            }
+            aria-label="Search"
+            placeholder="Search"
+            value={searchText}
+            onFocus={() => setOpen(true)}
+            onClick={() => setOpen(true)}
+            onChange={(e) => {
+              const next = e.target.value;
+              setSearchText(next);
+              setOpen(true);
+              clearSuggestions();
+              invalidateResults();
+            }}
+            onKeyDown={(e) => {
+              if (e.key === "ArrowDown" && suggestions.length > 0) {
+                e.preventDefault();
                 setOpen(true);
-                if (activeFind && next.trim() !== committedText) {
-                  invalidateStaleResults();
-                }
-              }}
-              onKeyDown={(e) => {
-                if (e.key === "ArrowDown" && suggestions.length > 0) {
-                  e.preventDefault();
+                setActiveSuggestion((prev) =>
+                  prev < suggestions.length - 1 ? prev + 1 : 0,
+                );
+              } else if (e.key === "ArrowUp" && suggestions.length > 0) {
+                e.preventDefault();
+                setActiveSuggestion((prev) =>
+                  prev > 0 ? prev - 1 : suggestions.length - 1,
+                );
+              } else if (e.key === "Enter") {
+                e.preventDefault();
+                if (
+                  activeSuggestion >= 0 &&
+                  activeSuggestion < suggestions.length
+                ) {
+                  pickSuggestion(suggestions[activeSuggestion]);
+                } else if (trimmedQuery || conditions.length > 0) {
                   setOpen(true);
-                  setActiveSuggestion((prev) =>
-                    prev < suggestions.length - 1 ? prev + 1 : 0,
-                  );
-                } else if (e.key === "ArrowUp" && suggestions.length > 0) {
-                  e.preventDefault();
-                  setActiveSuggestion((prev) =>
-                    prev > 0 ? prev - 1 : suggestions.length - 1,
-                  );
-                } else if (e.key === "Enter") {
-                  e.preventDefault();
-                  if (
-                    activeSuggestion >= 0 &&
-                    activeSuggestion < suggestions.length
-                  ) {
-                    pickSuggestion(suggestions[activeSuggestion]);
-                  } else if (trimmedQuery || conditions.length > 0) {
-                    setOpen(true);
-                    runFind(searchText, searchColumn, conditions);
-                  }
+                  runFind(searchText, searchColumn, conditions);
                 }
-              }}
-            />
-            {hasDraft && (
-              <button
-                type="button"
-                className="embedding-search-clear"
-                aria-label="Clear search"
-                title="Clear search"
-                onClick={() => {
-                  resetAll(true);
-                  inputRef.current?.focus();
-                }}
-              >
-                <FontAwesomeIcon icon={faXmark} />
-              </button>
-            )}
-          </div>
+              }
+            }}
+          />
           {countLabel && (
             <span className="small muted embedding-search-count" role="status">
               {countLabel}
             </span>
+          )}
+          {hasDraft && (
+            <button
+              type="button"
+              className="embedding-search-clear"
+              aria-label="Clear search"
+              title="Clear search"
+              onClick={() => {
+                resetAll(true);
+                inputRef.current?.focus();
+              }}
+            >
+              <FontAwesomeIcon icon={faXmark} />
+            </button>
           )}
         </div>
       ) : (
@@ -413,15 +423,9 @@ export function EmbeddingFind({
                   value={searchColumn}
                   onChange={(e) => {
                     const next = e.target.value;
-                    suggestSeqRef.current += 1;
-                    setSuggestions([]);
-                    setMoreSuggestions(false);
-                    setSuggestionsSettled(false);
-                    setActiveSuggestion(-1);
                     setSearchColumn(next);
-                    if (activeFind && next !== committedColumn) {
-                      invalidateStaleResults();
-                    }
+                    clearSuggestions();
+                    invalidateResults();
                   }}
                 >
                   {textColumns.map((col) => (
@@ -449,11 +453,20 @@ export function EmbeddingFind({
               </p>
               {suggestions.length > 0 ? (
                 <ul
+                  ref={listRef}
+                  id={listId}
+                  role="listbox"
                   className="embedding-suggestions"
                   aria-label="Loaded row suggestions"
                 >
                   {suggestions.map((s, idx) => (
-                    <li key={s.i}>
+                    <li
+                      key={s.i}
+                      id={`embedding-suggestion-${idx}`}
+                      data-suggestion-index={idx}
+                      role="option"
+                      aria-selected={idx === activeSuggestion}
+                    >
                       <button
                         type="button"
                         className={
@@ -461,7 +474,6 @@ export function EmbeddingFind({
                             ? "link embedding-suggestion-active"
                             : "link"
                         }
-                        aria-selected={idx === activeSuggestion}
                         onClick={() => pickSuggestion(s)}
                       >
                         {s.name}
@@ -548,7 +560,7 @@ export function EmbeddingFind({
                     if (
                       e.key === "Enter" &&
                       draftField &&
-                      conditions.length < 10
+                      conditions.length < maxExtraConditions
                     ) {
                       e.preventDefault();
                       const next = [
@@ -567,17 +579,21 @@ export function EmbeddingFind({
                 />
                 <button
                   type="button"
-                  disabled={!draftField || conditions.length >= 10}
+                  disabled={
+                    !draftField || conditions.length >= maxExtraConditions
+                  }
                   onClick={() => {
-                    setConditions([
+                    const next = [
                       ...conditions,
                       {
                         field: draftField,
                         operator: draftOp,
                         value: draftValue,
                       },
-                    ]);
+                    ];
+                    setConditions(next);
                     setDraftValue("");
+                    invalidateResults();
                   }}
                 >
                   Add
@@ -589,9 +605,11 @@ export function EmbeddingFind({
                     <button
                       key={idx}
                       type="button"
-                      onClick={() =>
-                        setConditions(conditions.filter((_, i) => i !== idx))
-                      }
+                      onClick={() => {
+                        const next = conditions.filter((_, i) => i !== idx);
+                        setConditions(next);
+                        invalidateResults();
+                      }}
                     >
                       {r.field} {r.operator}{" "}
                       {r.operator === "null" ? "" : r.value} ×
@@ -617,36 +635,36 @@ export function EmbeddingFind({
             </div>
           )}
 
-          {shownFind && (
+          {activeFind && (
             <div className="embedding-find-results">
               <p className="small muted" role="status">
                 Whole table:{" "}
-                {shownFind.total === 0
+                {activeFind.total === 0
                   ? "no matches"
-                  : `${number(shownFind.total)} ${shownFind.total === 1 ? "match" : "matches"}`}
-                {shownFind.drawnMatches > 0 &&
-                  ` · ${number(shownFind.drawnMatches)} highlighted on plot`}
-                {shownFind.total > shownFind.shown &&
-                  ` · listing first ${number(shownFind.shown)}`}
-                {shownFind.unloadedCapped && " · some unloaded matches omitted"}
-                {shownFind.unindexed.length > 0 &&
-                  ` · no index on ${shownFind.unindexed.join(", ")}`}
+                  : `${number(activeFind.total)} ${activeFind.total === 1 ? "match" : "matches"}`}
+                {activeFind.drawnMatches > 0 &&
+                  ` · ${number(activeFind.drawnMatches)} highlighted on plot`}
+                {activeFind.total > activeFind.shown &&
+                  ` · listing first ${number(activeFind.shown)}`}
+                {activeFind.unloadedCapped &&
+                  " · some unloaded matches omitted"}
+                {activeFind.unindexed.length > 0 &&
+                  ` · no index on ${activeFind.unindexed.join(", ")}`}
               </p>
-              {shownFind.matches.length > 0 && (
+              {activeFind.matches.length > 0 && (
                 <ul className="embedding-match-list">
-                  {shownFind.matches.map((m) => {
+                  {activeFind.matches.map((m) => {
                     const id = pointNodeId(m);
-                    // Avoid repeating the display name when the only condition value matches it.
-                    const extras = m.values
-                      .map(formatCell)
-                      .filter(
-                        (val, idx) =>
-                          !(
-                            val === m.name &&
-                            m.values.length === 1 &&
-                            idx === 0
-                          ),
-                      );
+                    // Deduplicate condition values against the display name and each other.
+                    const seenVals = new Set<string>([m.name]);
+                    const extras: string[] = [];
+                    for (const raw of m.values) {
+                      const val = formatCell(raw);
+                      if (!seenVals.has(val)) {
+                        seenVals.add(val);
+                        extras.push(val);
+                      }
+                    }
                     return (
                       <li key={m.row}>
                         <button

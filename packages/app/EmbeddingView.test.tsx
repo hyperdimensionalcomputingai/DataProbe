@@ -550,3 +550,204 @@ it("shows persistent Search box, Enter hint with zero suggestions, and clears st
   expect(container.querySelector(".embedding-search-count")).toBeNull();
   expect(container.querySelector(".embedding-match-list")).toBeNull();
 });
+
+it("ignores late in-flight search responses and clears stale suggestions immediately on edit", async () => {
+  const summaryWithText = {
+    ...summary,
+    colourable: ["id", "name"],
+    textColumns: ["name"],
+    searchColumn: "name",
+    keyColumn: "id",
+  };
+  let resolveFind!: (v: unknown) => void;
+  const nearestCalls: unknown[] = [];
+  const rpc = async <T,>(op: string, body?: Record<string, unknown>) => {
+    if (op === "embedding-open") return summaryWithText as T;
+    if (op === "embedding-suggest") {
+      return {
+        column: "name",
+        suggestions: [{ i: 0, row: 0, value: "Ada", name: "Ada" }],
+        more: false,
+      } as T;
+    }
+    if (op === "embedding-find") {
+      return new Promise<T>((res) => {
+        resolveFind = (v) => res(v as T);
+      });
+    }
+    if (op === "embedding-nearest") {
+      nearestCalls.push(body);
+      return row(0, "Ada") as T;
+    }
+    return undefined as T;
+  };
+
+  await act(async () => {
+    root.render(
+      <EmbeddingView
+        source={source}
+        theme="dark"
+        rpc={rpc}
+        onProperties={() => {}}
+        onShowInGraph={() => {}}
+      />,
+    );
+  });
+  await act(async () => {
+    await new Promise((r) => setTimeout(r, 10));
+  });
+
+  const input = container.querySelector<HTMLInputElement>(
+    'input[placeholder="Search"]',
+  )!;
+  const setValue = (val: string) => {
+    const setter = Object.getOwnPropertyDescriptor(
+      HTMLInputElement.prototype,
+      "value",
+    )!.set!;
+    setter.call(input, val);
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+  };
+
+  // Load suggestions for "Ada", then replace text and immediately press ArrowDown + Enter.
+  await act(async () => {
+    input.focus();
+    setValue("Ada");
+    await new Promise((r) => setTimeout(r, 180));
+  });
+  expect(container.querySelectorAll('[role="option"]').length).toBe(1);
+
+  await act(async () => {
+    setValue("zzzzz");
+    input.dispatchEvent(
+      new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true }),
+    );
+    input.dispatchEvent(
+      new KeyboardEvent("keydown", { key: "Enter", bubbles: true }),
+    );
+  });
+  // Must NOT have selected the stale "Ada" suggestion.
+  expect(nearestCalls.length).toBe(0);
+
+  // Now edit the text while the whole-table search for "zzzzz" is still in flight.
+  await act(async () => {
+    setValue("other");
+  });
+
+  // Resolving the superseded whole-table search must NOT select or show results.
+  await act(async () => {
+    resolveFind({
+      total: 1,
+      shown: 1,
+      drawnMatches: 1,
+      drawnBits: "AQ==",
+      matches: [
+        {
+          i: 1,
+          row: 1,
+          name: "Grace",
+          id: JSON.stringify(["people", "Person", 2]),
+          rank: null,
+          x: -1,
+          y: 0,
+          z: 0,
+          loaded: true,
+          values: ["Grace"],
+        },
+      ],
+      unloadedCapped: false,
+      unindexed: [],
+    });
+    await new Promise((r) => setTimeout(r, 20));
+  });
+  expect(nearestCalls.length).toBe(0);
+  expect(container.querySelector(".embedding-search-count")).toBeNull();
+});
+
+it("clears results and highlights when removing the final condition chip", async () => {
+  const summaryNoText = {
+    ...summary,
+    colourable: ["id"],
+    textColumns: [],
+    searchColumn: null,
+    keyColumn: "id",
+  };
+  const rpc = async <T,>(op: string) => {
+    if (op === "embedding-open") return summaryNoText as T;
+    if (op === "embedding-find") {
+      return {
+        total: 1,
+        shown: 1,
+        drawnMatches: 1,
+        drawnBits: "AQ==",
+        matches: [
+          {
+            i: 0,
+            row: 0,
+            name: "Ada",
+            id: JSON.stringify(["people", "Person", 1]),
+            rank: null,
+            x: 1,
+            y: 0,
+            z: 0,
+            loaded: true,
+            values: [1],
+          },
+        ],
+        unloadedCapped: false,
+        unindexed: [],
+      } as T;
+    }
+    if (op === "embedding-nearest") return row(0, "Ada") as T;
+    return undefined as T;
+  };
+
+  await act(async () => {
+    root.render(
+      <EmbeddingView
+        source={source}
+        theme="dark"
+        rpc={rpc}
+        onProperties={() => {}}
+        onShowInGraph={() => {}}
+      />,
+    );
+  });
+  await act(async () => {
+    await new Promise((r) => setTimeout(r, 10));
+  });
+
+  // Table with no text columns renders Filters button instead of text input.
+  expect(container.querySelector('input[placeholder="Search"]')).toBeNull();
+  const trigger = container.querySelector<HTMLButtonElement>(
+    ".embedding-find-trigger",
+  )!;
+  await act(async () => trigger.click());
+
+  const valInput = container.querySelector<HTMLInputElement>(
+    'input[aria-label="Condition value"]',
+  )!;
+  await act(async () => {
+    const setter = Object.getOwnPropertyDescriptor(
+      HTMLInputElement.prototype,
+      "value",
+    )!.set!;
+    setter.call(valInput, "1");
+    valInput.dispatchEvent(new Event("input", { bubbles: true }));
+    valInput.dispatchEvent(
+      new KeyboardEvent("keydown", { key: "Enter", bubbles: true }),
+    );
+    await new Promise((r) => setTimeout(r, 20));
+  });
+  expect(container.querySelector("h2")?.textContent).toBe("Ada");
+  expect(trigger.textContent).toContain("1 match");
+
+  // Removing the final condition chip clears results while keeping Ada selected.
+  const chip = container.querySelector<HTMLButtonElement>(
+    ".embedding-find-chips button",
+  )!;
+  await act(async () => chip.click());
+  expect(trigger.textContent).toBe("Filters");
+  expect(container.querySelector(".embedding-match-list")).toBeNull();
+  expect(container.querySelector("h2")?.textContent).toBe("Ada");
+});

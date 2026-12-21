@@ -377,65 +377,69 @@ export function EmbeddingView({
     [row, selected],
   );
   const palette = groupPalette[theme];
-  // Stable base plot geometry: rebuilt only when data or colour groups change, never on search updates.
-  const baseScale = useMemo(() => {
-    if (!data) return 1;
-    const p = data.points;
-    const far = [p.x, p.y, p.z]
-      .flat()
-      .reduce((m, v) => Math.max(m, Math.abs(v)), 1e-9); // no spread: 75k arguments
-    return EXTENT / far;
-  }, [data]);
-  const makeNode = (
-    i: number,
-    name: string,
-    x: number,
-    y: number,
-    z: number,
-    rank: number | null,
-  ) => ({
-    id: i,
-    name,
-    rank,
-    fx: x * baseScale,
-    fy: -y * baseScale,
-    fz: z * baseScale,
-    x: x * baseScale,
-    y: -y * baseScale,
-    z: z * baseScale,
-  });
-  const baseGraph = useMemo(() => {
-    if (!data)
-      return {
-        nodes: [] as ReturnType<typeof makeNode>[],
-        links: [] as object[],
-      };
-    const p = data.points;
-    const nodes = p.i.map((i, at) =>
-      makeNode(
-        i,
-        p.name[at],
-        p.x[at],
-        p.y[at],
-        p.z[at],
-        groups?.ranks[at] ?? null,
-      ),
-    );
-    return { nodes, links: [] as object[] };
-  }, [data, groups, baseScale]);
+  // Collect only undrawn/unloaded points so highlight-only changes do not rebuild `graph`.
   const drawnBaseSet = useMemo(
     () => new Set(data ? data.points.i : []),
     [data],
   );
-  const extraNodes = useMemo(() => {
-    if (!data) return [];
+  const extraKey = useMemo(() => {
+    const ids: number[] = [];
     const seen = new Set(drawnBaseSet);
-    const extras: ReturnType<typeof makeNode>[] = [];
-    for (const q of row ? [row.point, ...row.nearest] : []) {
-      const id = pointNodeId(q);
+    const add = (p: Point) => {
+      const id = pointNodeId(p);
       if (!seen.has(id)) {
         seen.add(id);
-        extras.push(makeNode(id, q.name, q.x, q.y, q.z, q.rank));
+        ids.push(id);
+      }
+    };
+    if (row) {
+      add(row.point);
+      for (const q of row.nearest) add(q);
+    }
+    if (activeFind) {
+      for (const m of activeFind.matches) add(m);
+    }
+    return ids.join(",");
+  }, [drawnBaseSet, row, activeFind]);
+
+  // Build fresh node objects whenever the node set changes so force-graph's internal
+  // colorTracker resets cleanly instead of retaining obsolete search/selection nodes.
+  const graph = useMemo(() => {
+    if (!data) return { nodes: [], links: [] as object[] };
+    const p = data.points;
+    const far = [p.x, p.y, p.z]
+      .flat()
+      .reduce((m, v) => Math.max(m, Math.abs(v)), 1e-9); // no spread: 75k arguments
+    const scale = EXTENT / far;
+    const node = (
+      i: number,
+      name: string,
+      x: number,
+      y: number,
+      z: number,
+      rank: number | null,
+    ) => ({
+      id: i,
+      name,
+      rank,
+      fx: x * scale,
+      fy: -y * scale,
+      fz: z * scale,
+      x: x * scale,
+      y: -y * scale,
+      z: z * scale,
+    });
+    const nodes = p.i.map((i, at) =>
+      node(i, p.name[at], p.x[at], p.y[at], p.z[at], groups?.ranks[at] ?? null),
+    );
+    const seen = new Set(p.i);
+    if (row) {
+      for (const q of [row.point, ...row.nearest]) {
+        const id = pointNodeId(q);
+        if (!seen.has(id)) {
+          seen.add(id);
+          nodes.push(node(id, q.name, q.x, q.y, q.z, q.rank));
+        }
       }
     }
     if (activeFind) {
@@ -443,22 +447,12 @@ export function EmbeddingView({
         const id = pointNodeId(m);
         if (!seen.has(id)) {
           seen.add(id);
-          extras.push(makeNode(id, m.name, m.x, m.y, m.z, m.rank));
+          nodes.push(node(id, m.name, m.x, m.y, m.z, m.rank));
         }
       }
     }
-    return extras;
-  }, [data, drawnBaseSet, row, activeFind, baseScale]);
-  const graph = useMemo(
-    () =>
-      extraNodes.length === 0
-        ? baseGraph
-        : {
-            nodes: [...baseGraph.nodes, ...extraNodes],
-            links: baseGraph.links,
-          },
-    [baseGraph, extraNodes],
-  );
+    return { nodes, links: [] as object[] };
+  }, [data, groups, extraKey]);
 
   const at = useMemo(
     () => new Map(graph.nodes.map((n) => [n.id, n])),
@@ -491,29 +485,22 @@ export function EmbeddingView({
     };
   }, [graph.nodes]);
 
-  const to3dNode = (n: ReturnType<typeof makeNode>): Plot3DNode => ({
-    id: n.id,
-    name: n.name,
-    x: n.x,
-    // 2D canvas flips Y downward; Three.js Y points up so positive PCA-2 stays on top in both views.
-    y: -n.y,
-    z: n.z,
-    color: !activeColourBy
-      ? palette[0]
-      : n.rank != null
-        ? palette[n.rank % palette.length]
-        : tokens.muted,
-  });
-  const baseNodes3d = useMemo<Plot3DNode[]>(
-    () => baseGraph.nodes.map(to3dNode),
-    [baseGraph.nodes, activeColourBy, palette, tokens.muted],
-  );
   const nodes3d = useMemo<Plot3DNode[]>(
     () =>
-      extraNodes.length === 0
-        ? baseNodes3d
-        : [...baseNodes3d, ...extraNodes.map(to3dNode)],
-    [baseNodes3d, extraNodes, activeColourBy, palette, tokens.muted],
+      graph.nodes.map((n) => ({
+        id: n.id,
+        name: n.name,
+        x: n.x,
+        // 2D canvas flips Y downward; Three.js Y points up so positive PCA-2 stays on top in both views.
+        y: -n.y,
+        z: n.z,
+        color: !activeColourBy
+          ? palette[0]
+          : n.rank != null
+            ? palette[n.rank % palette.length]
+            : tokens.muted,
+      })),
+    [graph.nodes, activeColourBy, palette, tokens.muted],
   );
 
   // Keep the ring on its point while the view pans, zooms or turns.

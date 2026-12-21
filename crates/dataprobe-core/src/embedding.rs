@@ -605,6 +605,8 @@ impl Space {
         let mut drawn_matches = 0usize;
         let mut drawn_bits = vec![0u8; self.drawn.len().div_ceil(8)];
         let mut drawn_cursor = 0usize;
+        let mut prev_row: Option<u64> = None;
+        let mut ordered = true;
         let drawn_rows = &self.drawn_rows;
         let mut kept: Vec<(u64, Vec<Value>)> = Vec::new();
         while let Some(batch) = stream.try_next().await? {
@@ -616,32 +618,23 @@ impl Space {
                 .as_primitive::<UInt64Type>();
             for r in 0..n {
                 let row = offsets.value(r);
-                let hit = if drawn_cursor < drawn_rows.len() {
-                    let cur = drawn_rows[drawn_cursor];
-                    if row == cur {
+                if ordered && prev_row.is_some_and(|p| row < p) {
+                    ordered = false;
+                }
+                prev_row = Some(row);
+                let hit = if ordered {
+                    while drawn_cursor < drawn_rows.len() && drawn_rows[drawn_cursor] < row {
+                        drawn_cursor += 1;
+                    }
+                    if drawn_cursor < drawn_rows.len() && drawn_rows[drawn_cursor] == row {
                         let pos = drawn_cursor;
                         drawn_cursor += 1;
                         Some(pos)
-                    } else if row > cur {
-                        let tail = &drawn_rows[drawn_cursor..];
-                        match tail.binary_search(&row) {
-                            Ok(rel) => {
-                                let pos = drawn_cursor + rel;
-                                drawn_cursor = pos + 1;
-                                Some(pos)
-                            }
-                            Err(rel) => {
-                                drawn_cursor += rel;
-                                None
-                            }
-                        }
                     } else {
-                        drawn_rows.binary_search(&row).ok()
+                        None
                     }
-                } else if drawn_rows.last().is_some_and(|&last| row <= last) {
-                    drawn_rows.binary_search(&row).ok()
                 } else {
-                    None
+                    drawn_rows.binary_search(&row).ok()
                 };
                 if let Some(pos) = hit {
                     let mask = 1 << (pos & 7);
