@@ -161,7 +161,7 @@ function PatternCanvas({
       viewport.scrollLeft = right - viewport.clientWidth + 24;
     else if (left < viewport.scrollLeft + 24)
       viewport.scrollLeft = Math.max(0, left - 24);
-  }, [pattern, selected]);
+  }, [pattern, selected, zoom]);
   function changeZoom(next: number, x?: number, y?: number) {
     const viewport = scroller.current;
     if (!viewport) return;
@@ -561,9 +561,11 @@ export function AdvancedExpand({
   );
   useEffect(() => {
     active.current = true;
+    const opener = document.activeElement as HTMLElement | null;
     dialog.current?.focus();
     return () => {
       active.current = false;
+      if (opener && opener.isConnected) opener.focus();
     };
   }, []);
   // The × or Undo button that had focus is gone after a removal, so keep focus inside the dialog.
@@ -722,7 +724,7 @@ export function AdvancedExpand({
           if (event.key !== "Tab") return;
           const controls = [
             ...(dialog.current?.querySelectorAll<HTMLElement>(
-              "button:not(:disabled), input:not(:disabled), select:not(:disabled), summary",
+              'button:not(:disabled), input:not(:disabled), select:not(:disabled), textarea:not(:disabled), summary, [tabindex]:not([tabindex="-1"])',
             ) ?? []),
           ];
           const first = controls[0],

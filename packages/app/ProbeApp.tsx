@@ -1760,6 +1760,7 @@ export function ProbeApp({ provider }: { provider: Provider }) {
   /** Adds one node, read from the source, to the graph and selects it there. */
   async function showInGraph(entity: Entity) {
     const ticket = generation.current;
+    setBusy("Opening record in graph");
     try {
       const full = await request<Entity>("inspect", { id: entity.id });
       // A dataset switched meanwhile must not gain this entity.
@@ -1774,13 +1775,17 @@ export function ProbeApp({ provider }: { provider: Provider }) {
       setGraph(next);
       graphRef.current = next;
       setHiddenTypes((v) => v.filter((t) => t !== full.label));
-      setView("graph");
-      setSelection({ kind: "entity", entity: full });
-      setInspector(true);
       // Land on the record and its first-degree neighbours; Show all brings back the rest.
       await expandNode(full, "neighbourhood");
+      if (ticket === generation.current) {
+        setSelection({ kind: "entity", entity: full });
+        setInspector(true);
+        setView("graph");
+      }
     } catch (e) {
       if (ticket === generation.current) setError(String(e));
+    } finally {
+      if (ticket === generation.current) setBusy("");
     }
   }
   async function selectEntity(entity: Entity) {
@@ -5029,12 +5034,13 @@ function Modal({
       className={`modal ${className ?? ""}`}
       onCancel={(event) => {
         event.preventDefault();
-        const help = ref.current?.querySelector<HTMLDetailsElement>(
-          ".parameter-help[open]",
+        const openPopups = ref.current?.querySelectorAll<HTMLDetailsElement>(
+          "details[data-popup][open]",
         );
-        if (help) {
-          help.open = false;
-          help.querySelector("summary")?.focus();
+        const popup = openPopups?.[openPopups.length - 1];
+        if (popup) {
+          popup.open = false;
+          popup.querySelector("summary")?.focus();
           return;
         }
         onClose();

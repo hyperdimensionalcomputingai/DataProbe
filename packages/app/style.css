@@ -1270,6 +1270,15 @@ th .column-filter {
   color: var(--accent);
   font-size: 12px;
   z-index: 4;
+  animation: fadeIn 140ms ease-out;
+}
+@keyframes fadeIn {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
 }
 .spinner {
   width: 18px;
@@ -1300,6 +1309,7 @@ th .column-filter {
   max-height: 85vh;
   overflow: auto;
   box-shadow: 0 30px 120px #0009;
+  animation: fadeIn 150ms ease-out;
 }
 .modal::backdrop {
   background: #0a0a0dbb;
@@ -1663,11 +1673,12 @@ th .column-filter {
   .inspector {
     position: absolute;
     right: 0;
-    top: 98px;
+    top: 0;
     bottom: 0;
     z-index: 5;
     box-shadow: -15px 0 50px #0006;
     width: min(320px, 85%);
+    animation: fadeIn 140ms ease-out;
   }
   .query-toolbar kbd {
     display: none;
@@ -2532,10 +2543,29 @@ th .column-filter {
   height: 224px;
   transform: translate(-50%, -50%);
   pointer-events: none;
-  filter: drop-shadow(0 4px 8px #0004);
+  filter: drop-shadow(0 6px 18px color-mix(in srgb, #000 10%, transparent));
+  animation: fadeIn 150ms ease-out;
 }
 .node-actions svg {
   overflow: visible;
+}
+.node-actions .ring-lens,
+.node-actions .ring-rim,
+.node-actions .ring-divider {
+  pointer-events: none;
+}
+.node-actions .ring-rim {
+  fill: none;
+  stroke: color-mix(in srgb, var(--line) 38%, transparent);
+  stroke-width: 1;
+  filter: blur(0.6px);
+}
+.node-actions .ring-rim-inner {
+  stroke: color-mix(in srgb, var(--line) 30%, transparent);
+}
+.node-actions .ring-divider {
+  stroke: color-mix(in srgb, var(--line) 32%, transparent);
+  stroke-width: 0.75;
 }
 .node-actions g,
 .node-actions .context-query-list {
@@ -2546,28 +2576,35 @@ th .column-filter {
   outline: none;
 }
 .node-actions path {
-  fill: var(--panel);
-  stroke: var(--line);
-  stroke-width: 2;
+  fill: transparent;
+  stroke: none;
+  transition: fill 150ms ease;
 }
 .node-actions g:hover path,
 .node-actions g:focus-visible path {
-  fill: var(--raised);
-  stroke: var(--accent);
-  stroke-width: 3;
+  fill: color-mix(in srgb, var(--raised) 66%, transparent);
 }
 .node-actions g[aria-disabled="true"] {
-  opacity: 0.4;
+  opacity: 0.35;
   cursor: default;
 }
 .node-actions text {
   pointer-events: none;
   fill: var(--text);
+  fill-opacity: 0.8;
   font: 9px system-ui;
   text-anchor: middle;
+  transition:
+    fill 150ms ease,
+    fill-opacity 150ms ease;
+}
+.node-actions g:hover text,
+.node-actions g:focus-visible text {
+  fill: var(--accent);
+  fill-opacity: 1;
 }
 .node-actions .ring-symbol {
-  font-size: 21px;
+  font-size: 20px;
 }
 .context-query-list {
   position: absolute;
@@ -2861,18 +2898,26 @@ button.primary,
 .workspace-heading.toolbar-only {
   justify-content: flex-start;
   min-height: 0;
-  padding: 12px 20px;
+  padding: 10px 16px;
 }
 .workspace-heading.toolbar-only .heading-actions {
   flex: 1;
   flex-wrap: wrap;
   align-items: center;
+  gap: 5px;
+}
+.workspace-heading.toolbar-only .heading-actions > button,
+.workspace-heading.toolbar-only .heading-actions > details > summary {
+  padding: 6px 8px;
+  font-size: 12px;
+  white-space: nowrap;
 }
 .workspace-heading.toolbar-only .table-view-button {
   margin-left: auto;
 }
 .heading-actions .loaded-graph-search {
-  min-width: 200px;
+  min-width: 110px;
+  flex: 0 1 150px;
 }
 .button-group {
   display: inline-flex;
@@ -2916,15 +2961,6 @@ button.primary,
 }
 .sidebar-bottom {
   padding: 0;
-}
-@media (prefers-reduced-motion: reduce) {
-  *,
-  *::before,
-  *::after {
-    transition: none !important;
-    animation: none !important;
-    scroll-behavior: auto !important;
-  }
 }
 .workspace-heading .filter-menu > div {
   left: 0;
@@ -3058,22 +3094,22 @@ button.primary,
 }
 .gesture-coach {
   position: absolute;
-  left: min(20px, 4cqw);
-  bottom: min(20px, 4cqh);
+  left: min(12px, 3cqw);
+  bottom: min(12px, 3cqh);
   display: flex;
   flex-direction: column;
   align-items: flex-start;
   max-height: 92cqh;
   width: calc(100% - 100px);
   z-index: 6;
-  max-width: 360px;
-  padding: 12px 14px;
+  max-width: 260px;
+  padding: 10px 12px;
   border: 1px solid var(--line-strong);
-  border-radius: 16px;
+  border-radius: 12px;
   background: var(--raised);
-  box-shadow: 0 12px 45px #0009;
-  font-size: 12px;
-  line-height: 1.5;
+  box-shadow: 0 10px 30px #0007;
+  font-size: 11.5px;
+  line-height: 1.45;
 }
 .gesture-coach .gesture-list {
   margin-top: 0;
@@ -3611,6 +3647,12 @@ button.primary,
   display: flex;
   align-items: center;
   justify-content: space-between;
+  gap: 8px;
+}
+.embedding-nearest-head label {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
 }
 .embedding-nearest {
   margin: 0;

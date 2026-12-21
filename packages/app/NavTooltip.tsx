@@ -1,6 +1,7 @@
-import { useEffect, useState, type RefObject } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type RefObject } from "react";
 
 const SHOW_DELAY_MS = 120;
+const EDGE_MARGIN_PX = 8;
 
 /**
  * Names an icon from its accessible label, shortly after hover or at once on
@@ -16,9 +17,31 @@ export function NavTooltip({
   enabled: boolean;
   placement?: "right" | "below-end";
 }) {
+  const tipRef = useRef<HTMLDivElement>(null);
   const [tip, setTip] = useState<{ text: string; x: number; y: number } | null>(
     null,
   );
+  useLayoutEffect(() => {
+    const el = tipRef.current;
+    if (!tip || !el) return;
+    const rect = el.getBoundingClientRect();
+    let dx = 0;
+    let dy = 0;
+    if (rect.right > window.innerWidth - EDGE_MARGIN_PX) {
+      dx = window.innerWidth - EDGE_MARGIN_PX - rect.right;
+    } else if (rect.left < EDGE_MARGIN_PX) {
+      dx = EDGE_MARGIN_PX - rect.left;
+    }
+    if (rect.bottom > window.innerHeight - EDGE_MARGIN_PX) {
+      dy = window.innerHeight - EDGE_MARGIN_PX - rect.bottom;
+    } else if (rect.top < EDGE_MARGIN_PX) {
+      dy = EDGE_MARGIN_PX - rect.top;
+    }
+    if (dx !== 0 || dy !== 0) {
+      el.style.left = `${tip.x + dx}px`;
+      el.style.top = `${tip.y + dy}px`;
+    }
+  }, [tip]);
   useEffect(() => {
     const root = container.current;
     setTip(null);
@@ -80,6 +103,7 @@ export function NavTooltip({
   if (!tip) return null;
   return (
     <div
+      ref={tipRef}
       className="nav-tooltip"
       role="tooltip"
       style={{

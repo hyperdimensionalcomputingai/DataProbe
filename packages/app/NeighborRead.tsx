@@ -23,7 +23,7 @@ export function NeighborRead({
 }) {
   const choices = neighborChoices(source.mapping!, entity),
     [choice, setChoice] = useState("0"),
-    [limit, setLimit] = useState(20),
+    [limitText, setLimitText] = useState("20"),
     [field, setField] = useState(""),
     [value, setValue] = useState(""),
     [operator, setOperator] =
@@ -31,6 +31,8 @@ export function NeighborRead({
     [busy, setBusy] = useState(false),
     [error, setError] = useState(""),
     [query, setQuery] = useState("");
+  const clampLimit = (raw: string) =>
+    Math.max(1, Math.min(100, Math.round(Number(raw) || 20)));
   const selected = choices[Number(choice)],
     node = source.mapping?.nodes.find((n) => n.label === selected?.target),
     fields = source.tables.find((t) => t.name === node?.table)?.fields || [];
@@ -63,10 +65,9 @@ export function NeighborRead({
           type="number"
           min="1"
           max="100"
-          value={limit}
-          onChange={(e) =>
-            setLimit(Math.max(1, Math.min(100, Number(e.target.value))))
-          }
+          value={limitText}
+          onChange={(e) => setLimitText(e.target.value)}
+          onBlur={() => setLimitText(String(clampLimit(limitText)))}
         />
       </label>
       <label>
@@ -108,6 +109,8 @@ export function NeighborRead({
           setBusy(true);
           setError("");
           try {
+            const limit = clampLimit(limitText);
+            setLimitText(String(limit));
             const p = neighborPattern(entity, selected, limit);
             if (field) {
               const type = fields.find((f) => f.name === field)?.dataType || "";

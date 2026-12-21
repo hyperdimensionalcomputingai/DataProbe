@@ -36,7 +36,21 @@ export function browserProvider(): Provider {
         },
         body: JSON.stringify(request),
       });
-      const value = await response.json();
+      const text = await response.text();
+      let value: unknown = null;
+      if (text) {
+        try {
+          value = JSON.parse(text);
+        } catch {
+          if (response.status === 403) credential = undefined;
+          const detail = text.trim().slice(0, 200);
+          throw new Error(
+            detail
+              ? `Request failed (${response.status}): ${detail}`
+              : `Request failed (${response.status})`,
+          );
+        }
+      }
       if (response.status === 403) credential = undefined;
       if (!response.ok) throw rpcError(value);
       return value as T;

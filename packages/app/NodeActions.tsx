@@ -65,11 +65,16 @@ export function NodeActions({
       if (inside) entered = true;
       else if (entered) close.current();
     };
+    const focusIn = (event: FocusEvent) => {
+      if (!root.current?.contains(event.target as Node)) close.current();
+    };
     document.addEventListener("pointerdown", down, true);
+    document.addEventListener("focusin", focusIn);
     document.addEventListener("keydown", key);
     if (closeOnLeave) document.addEventListener("pointermove", move);
     return () => {
       document.removeEventListener("pointerdown", down, true);
+      document.removeEventListener("focusin", focusIn);
       document.removeEventListener("keydown", key);
       document.removeEventListener("pointermove", move);
     };
@@ -137,6 +142,24 @@ export function NodeActions({
           viewBox="-112 -112 224 224"
           aria-label="Node action ring"
         >
+          <defs>
+            <radialGradient id="ring-glass-lens" cx="50%" cy="50%" r="50%">
+              <stop offset="0%" stopColor="var(--panel)" stopOpacity="0" />
+              <stop offset="34%" stopColor="var(--panel)" stopOpacity="0.24" />
+              <stop offset="46%" stopColor="var(--panel)" stopOpacity="0.68" />
+              <stop offset="82%" stopColor="var(--panel)" stopOpacity="0.62" />
+              <stop offset="96%" stopColor="var(--panel)" stopOpacity="0.26" />
+              <stop offset="100%" stopColor="var(--panel)" stopOpacity="0" />
+            </radialGradient>
+          </defs>
+          <circle
+            className="ring-lens"
+            cx="0"
+            cy="0"
+            r="108"
+            fill="url(#ring-glass-lens)"
+            aria-hidden="true"
+          />
           {all.map((a, i) => {
             const start = (((i / all.length) * 360 - 90) * Math.PI) / 180,
               end = ((((i + 1) / all.length) * 360 - 90) * Math.PI) / 180,
@@ -164,6 +187,16 @@ export function NodeActions({
                 }}
               >
                 <path d={d} />
+                {all.length > 1 && (
+                  <line
+                    className="ring-divider"
+                    x1={Math.cos(start) * 44}
+                    y1={Math.sin(start) * 44}
+                    x2={Math.cos(start) * 96}
+                    y2={Math.sin(start) * 96}
+                    aria-hidden="true"
+                  />
+                )}
                 <text
                   x={Math.cos(mid) * 73}
                   y={Math.sin(mid) * 73 - 4}
@@ -178,6 +211,20 @@ export function NodeActions({
               </g>
             );
           })}
+          <circle
+            className="ring-rim"
+            cx="0"
+            cy="0"
+            r="102"
+            aria-hidden="true"
+          />
+          <circle
+            className="ring-rim ring-rim-inner"
+            cx="0"
+            cy="0"
+            r="38"
+            aria-hidden="true"
+          />
         </svg>
       )}
       {showQueries && (

@@ -46,6 +46,20 @@ export function VisualPanel({
     [value, setValue] = useState(""),
     [name, setName] = useState(""),
     [expression, setExpression] = useState("");
+  useEffect(() => {
+    const nodes = source.mapping?.nodes;
+    if (!nodes?.length) {
+      if (label) {
+        setLabel("");
+        setProperty("");
+      }
+      return;
+    }
+    if (!nodes.some((n) => n.label === label)) {
+      setLabel(nodes[0].label);
+      setProperty("");
+    }
+  }, [source.mapping, label]);
   const node = source.mapping?.nodes.find((n) => n.label === label);
   const table = source.tables.find((t) => t.name === node?.table);
   const example = exampleExpression(table?.fields || [], node?.key);
