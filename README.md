@@ -22,7 +22,7 @@ Read the [usage guide](USAGE.md) for sources, mappings, projects, Cypher and Que
 
 ## Desktop installers
 
-Download the installer for your computer from the [latest release](https://github.com/hyperdimensionalcomputingai/DataProbe/releases/latest), then follow the [installation guide](docs/install-dataprobe.md). File names include the version, such as `DataProbe-0.2.0-macos-arm64.dmg`.
+Download the installer for your computer from the [latest release](https://github.com/hyperdimensionalcomputingai/DataProbe/releases/latest), then follow the [installation guide](docs/install-dataprobe.md). File names include the version, such as `DataProbe-0.3.0-macos-arm64.dmg`.
 
 The interface and desktop icon use the [HDC Labs website/blog palette](https://hyperdimensionalcomputing.ai/blog/):
 near-black `#0A0A0D`, warm white `#F1F0EC`, paper `#FAF9F6`, copper `#CD6F3E`
