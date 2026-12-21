@@ -350,6 +350,7 @@ it("keeps a locked Colour by column across embedding switches and skips missing 
 
 it("handles Show in embeddings focusRequest for an unloaded match and clears highlight on Escape", async () => {
   const calls: { op: string; body?: Record<string, unknown> }[] = [];
+  let handledCount = 0;
   const summaryWithText = {
     ...summary,
     colourable: ["id", "name"],
@@ -364,6 +365,8 @@ it("handles Show in embeddings focusRequest for an unloaded match and clears hig
       return {
         total: 1,
         shown: 1,
+        drawnMatches: 0,
+        drawnBits: "",
         matches: [
           {
             i: null,
@@ -410,6 +413,9 @@ it("handles Show in embeddings focusRequest for an unloaded match and clears hig
           condition: { field: "id", operator: "equals", value: "42" },
           nonce: 1,
         }}
+        onFocusRequestHandled={() => {
+          handledCount += 1;
+        }}
       />,
     );
   });
@@ -421,20 +427,21 @@ it("handles Show in embeddings focusRequest for an unloaded match and clears hig
   expect(findCall?.body?.conditions).toEqual([
     { field: "id", operator: "equals", value: "42" },
   ]);
+  expect(handledCount).toBe(1);
   const nearestCall = calls.find((c) => c.op === "embedding-nearest");
   expect(nearestCall?.body?.row).toBe(42);
   expect(nearestCall?.body?.i).toBeUndefined();
   expect(container.querySelector("h2")?.textContent).toBe("Niels Bohr");
   expect(
-    container.querySelector(".embedding-find > summary")?.textContent,
+    container.querySelector(".embedding-find-trigger")?.textContent,
   ).toContain("1 match");
 
   // Pressing Escape removes the find highlight without clearing the selection.
   await act(async () => {
     document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" }));
   });
-  expect(
-    container.querySelector(".embedding-find > summary")?.textContent,
-  ).toBe("Find points");
+  expect(container.querySelector(".embedding-find-trigger")?.textContent).toBe(
+    "Find points",
+  );
   expect(container.querySelector("h2")?.textContent).toBe("Niels Bohr");
 });

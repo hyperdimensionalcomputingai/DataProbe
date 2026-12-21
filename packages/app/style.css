@@ -3434,23 +3434,14 @@ button.primary,
 .embedding-find {
   position: relative;
 }
-.embedding-find > summary {
-  cursor: pointer;
-  padding: 5px 10px;
-  border: 1px solid var(--line);
-  border-radius: 8px;
-  background: var(--input);
-  color: var(--text);
-  font-size: 13px;
-  list-style: none;
-  user-select: none;
-}
-.embedding-find > summary::-webkit-details-marker {
-  display: none;
-}
-.embedding-find[open] > summary {
+.embedding-find-trigger[aria-expanded="true"] {
   border-color: var(--accent);
   color: var(--accent);
+}
+.embedding-find-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
 }
 .embedding-find-panel {
   position: absolute;
@@ -3470,13 +3461,27 @@ button.primary,
   box-shadow: 0 12px 32px rgba(0, 0, 0, 0.28);
 }
 .embedding-find-quick,
+.embedding-find-filters,
+.embedding-find-section,
 .embedding-find-results {
   display: flex;
   flex-direction: column;
   gap: 6px;
 }
-.embedding-find-quick input[type="search"] {
-  width: 100%;
+.embedding-find-quick-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.embedding-find-quick-row input[type="search"] {
+  flex: 1;
+  min-width: 0;
+}
+.embedding-find-quick-row label {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  white-space: nowrap;
 }
 .embedding-find-conditions {
   display: grid;

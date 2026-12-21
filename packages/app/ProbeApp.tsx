@@ -2722,6 +2722,7 @@ export function ProbeApp({ provider }: { provider: Provider }) {
                   researchDemo && (() => void openSource(researchDemo.path))
                 }
                 focusRequest={embeddingFocus}
+                onFocusRequestHandled={() => setEmbeddingFocus(undefined)}
               />
             ) : view === "schema" ? (
               <Schema
@@ -2826,6 +2827,7 @@ export function ProbeApp({ provider }: { provider: Provider }) {
                   onShowInEmbeddings={
                     embeddingCount > 0 ? showInEmbeddings : undefined
                   }
+                  embeddingTables={embeddingTables}
                   onKeepOnly={(ids) => {
                     rememberExploration();
                     const keep = new Set(ids),

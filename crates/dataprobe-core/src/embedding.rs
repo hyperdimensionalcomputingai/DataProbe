@@ -91,6 +91,9 @@ pub struct Space {
     text_columns: Vec<String>,
     default_colour: Option<String>,
     drawn: Vec<usize>,
+    /// Sorted table row offsets of `drawn` points (same order as `drawn`), so `find()` can mark
+    /// every matching drawn point in a compact bitset without loading extra state.
+    drawn_rows: Vec<u64>,
     drawn_set: HashSet<usize>,
     groups: Mutex<Option<Groups>>,
     /// Single cached non-`name` text column for quick-search suggestions on loaded rows.
@@ -253,6 +256,13 @@ pub async fn open(source: &Source, table: &str, column: &str, budget_mib: usize)
         .map(|i| i as usize)
         .collect();
     let drawn_set: HashSet<usize> = drawn.iter().copied().collect();
+    let batch = RecordBatch::try_from_iter(columns)?;
+    let loaded_row_offsets = batch
+        .column_by_name("row")
+        .unwrap()
+        .as_primitive::<UInt64Type>()
+        .values();
+    let drawn_rows: Vec<u64> = drawn.iter().map(|&i| loaded_row_offsets[i]).collect();
     Ok(Space {
         table: table.into(),
         column: column.into(),
@@ -261,7 +271,7 @@ pub async fn open(source: &Source, table: &str, column: &str, budget_mib: usize)
         entity: node.map(|n| (source.source_id.clone(), n.label.clone())),
         key_column: key,
         name_column: name,
-        batch: RecordBatch::try_from_iter(columns)?,
+        batch,
         dimension,
         stored,
         mean,
@@ -275,6 +285,7 @@ pub async fn open(source: &Source, table: &str, column: &str, budget_mib: usize)
         text_columns,
         default_colour,
         drawn,
+        drawn_rows,
         drawn_set,
         groups: Mutex::new(None),
         cached_text: Mutex::new(None),
@@ -400,23 +411,35 @@ impl Space {
         out
     }
 
+    fn nearest_response(
+        &self,
+        point: Value,
+        unit: &[f32],
+        norm: f32,
+        skip: Option<usize>,
+        k: usize,
+    ) -> Value {
+        let d = self.dimension;
+        json!({
+            "point": point,
+            "vector": {
+                "dimension": d, "stored": self.stored, "norm": norm,
+                "positive": unit.iter().filter(|v| **v > 0.0).count() as f64 / d as f64,
+                "first": unit.iter().take(16).map(|v| v * norm).collect::<Vec<_>>(),
+            },
+            "nearest": top_k_query(self.unit(), d, unit, skip, k).into_iter()
+                .map(|(i, similarity)| { let mut p = self.point(i); p["similarity"] = json!(similarity); p })
+                .collect::<Vec<_>>(),
+        })
+    }
+
     /// One loaded row: its vector's description and its `k` nearest loaded rows by cosine similarity.
     pub fn nearest(&self, at: usize, k: usize) -> Result<Value> {
         ensure!(at < self.len(), "No such row in this embedding view");
         let d = self.dimension;
         let norm = self.floats("norm")[at];
         let vector = &self.unit()[at * d..(at + 1) * d];
-        Ok(json!({
-            "point": self.point(at),
-            "vector": {
-                "dimension": d, "stored": self.stored, "norm": norm,
-                "positive": vector.iter().filter(|v| **v > 0.0).count() as f64 / d as f64,
-                "first": vector.iter().take(16).map(|v| v * norm).collect::<Vec<_>>(),
-            },
-            "nearest": top_k(self.unit(), d, at, k).into_iter()
-                .map(|(i, similarity)| { let mut p = self.point(i); p["similarity"] = json!(similarity); p })
-                .collect::<Vec<_>>(),
-        }))
+        Ok(self.nearest_response(self.point(at), vector, norm, Some(at), k))
     }
 
     /// One row by table offset (for unloaded matches returned by `find`): reads its single vector,
@@ -451,24 +474,16 @@ impl Space {
         let coords = self.project_unit(&unit_vec);
         let name = self.row_name(&batch, 0, row)?;
         let id = self.row_entity_id(&batch, 0);
-        Ok(json!({
-            "point": {
-                "i": Value::Null, "row": row, "name": name, "id": id, "rank": Value::Null,
-                "x": coords[0], "y": coords[1], "z": coords[2], "loaded": false,
-            },
-            "vector": {
-                "dimension": d, "stored": self.stored, "norm": norm,
-                "positive": unit_vec.iter().filter(|v| **v > 0.0).count() as f64 / d as f64,
-                "first": unit_vec.iter().take(16).map(|v| v * norm).collect::<Vec<_>>(),
-            },
-            "nearest": top_k_query(self.unit(), d, &unit_vec, None, k).into_iter()
-                .map(|(i, similarity)| { let mut p = self.point(i); p["similarity"] = json!(similarity); p })
-                .collect::<Vec<_>>(),
-        }))
+        let point = json!({
+            "i": Value::Null, "row": row, "name": name, "id": id, "rank": Value::Null,
+            "x": coords[0], "y": coords[1], "z": coords[2], "loaded": false,
+        });
+        Ok(self.nearest_response(point, &unit_vec, norm, None, k))
     }
 
     /// Quick-search suggestions over loaded rows only (no whole-table scan). Reuses the in-memory
     /// `name` column when searching it, or caches at most one other text column at a time.
+    /// Stops once `SUGGEST_MAX` matches are found so common prefixes stay instantaneous.
     pub async fn suggest(&self, column: &str, text: &str) -> Result<Value> {
         ensure!(
             self.text_columns.iter().any(|c| c == column),
@@ -477,25 +492,27 @@ impl Space {
         );
         let needle = text.trim().to_lowercase();
         if needle.is_empty() {
-            return Ok(json!({"column": column, "suggestions": [], "total": 0}));
+            return Ok(json!({"column": column, "suggestions": [], "more": false}));
         }
         let use_name = self.name_column.as_deref() == Some(column);
         if !use_name {
             let cached = matches!(&*self.cached_text.lock().unwrap(), Some((c, _)) if c == column);
             if !cached {
-                let vals = self.read_text_column(column).await?;
+                let vals = self.read_loaded_column(column).await?;
                 *self.cached_text.lock().unwrap() = Some((column.to_string(), vals));
             }
         }
-        let mut total = 0usize;
         let mut suggestions = Vec::with_capacity(SUGGEST_MAX);
+        let mut more = false;
         if use_name {
             for i in 0..self.len() {
                 let val = self.name(i);
                 if val.to_lowercase().contains(&needle) {
-                    total += 1;
                     if suggestions.len() < SUGGEST_MAX {
                         suggestions.push(json!({"i": i, "row": self.loaded_rows()[i], "value": val, "name": val}));
+                    } else {
+                        more = true;
+                        break;
                     }
                 }
             }
@@ -505,17 +522,19 @@ impl Space {
             for (i, val) in vals.iter().enumerate() {
                 let Some(val) = val else { continue };
                 if val.to_lowercase().contains(&needle) {
-                    total += 1;
                     if suggestions.len() < SUGGEST_MAX {
                         suggestions.push(json!({"i": i, "row": self.loaded_rows()[i], "value": val, "name": self.name(i)}));
+                    } else {
+                        more = true;
+                        break;
                     }
                 }
             }
         }
-        Ok(json!({"column": column, "suggestions": suggestions, "total": total}))
+        Ok(json!({"column": column, "suggestions": suggestions, "more": more}))
     }
 
-    async fn read_text_column(&self, column: &str) -> Result<Vec<Option<String>>> {
+    async fn read_loaded_column(&self, column: &str) -> Result<Vec<Option<String>>> {
         let dataset: Dataset =
             lance_csr::open_lance_dataset(&self.path, Some(self.version), &Default::default())
                 .await?;
@@ -538,13 +557,16 @@ impl Space {
     }
 
     /// Searches the whole pinned table using `RowCondition`s, projecting only the condition
-    /// columns and `_rowoffset`. Unloaded matches are capped at `UNLOADED_MAX` and projected on
-    /// the fly using the space's saved PCA basis.
+    /// columns and `_rowoffset`. Every matching already-drawn point is recorded in `drawnBits`
+    /// (a compact base64 bitset indexed by position in `summary.points.i`). The result list is
+    /// capped at `FIND_MAX`, and unloaded matches projected on demand are capped at `UNLOADED_MAX`.
     pub async fn find(&self, conditions: &[RowCondition]) -> Result<Value> {
         if conditions.is_empty() {
             return Ok(json!({
                 "total": 0,
                 "shown": 0,
+                "drawnMatches": 0,
+                "drawnBits": "",
                 "matches": [],
                 "unloadedCapped": false,
                 "unindexed": [],
@@ -558,7 +580,7 @@ impl Space {
 
         let mut cond_cols: Vec<String> = conditions.iter().map(|c| c.field.clone()).collect();
         cond_cols.dedup();
-        let unindexed = find_unindexed_columns(&dataset, &cond_cols).await;
+        let unindexed = find_unindexed_columns(&dataset, conditions).await;
         let mut proj_cols = cond_cols.clone();
         proj_cols.push("_rowoffset".into());
 
@@ -567,27 +589,34 @@ impl Space {
         let mut stream = scan.try_into_stream().await?;
 
         let mut total = 0usize;
+        let mut drawn_matches = 0usize;
+        let mut drawn_bits = vec![0u8; self.drawn.len().div_ceil(8)];
         let mut kept: Vec<(u64, Vec<Value>)> = Vec::new();
         while let Some(batch) = stream.try_next().await? {
             let n = batch.num_rows();
             total += n;
-            if kept.len() >= FIND_MAX {
-                continue;
-            }
             let offsets = batch
                 .column_by_name("_rowoffset")
                 .context("Lance scan did not return _rowoffset")?
                 .as_primitive::<UInt64Type>();
-            let take_n = (FIND_MAX - kept.len()).min(n);
-            for r in 0..take_n {
+            for r in 0..n {
                 let row = offsets.value(r);
-                let vals = conditions
-                    .iter()
-                    .map(|c| {
-                        crate::values::value(batch.column_by_name(&c.field).unwrap().as_ref(), r)
-                    })
-                    .collect();
-                kept.push((row, vals));
+                if let Ok(pos) = self.drawn_rows.binary_search(&row) {
+                    drawn_bits[pos >> 3] |= 1 << (pos & 7);
+                    drawn_matches += 1;
+                }
+                if kept.len() < FIND_MAX {
+                    let vals = conditions
+                        .iter()
+                        .map(|c| {
+                            crate::values::value(
+                                batch.column_by_name(&c.field).unwrap().as_ref(),
+                                r,
+                            )
+                        })
+                        .collect();
+                    kept.push((row, vals));
+                }
             }
         }
 
@@ -678,6 +707,8 @@ impl Space {
         Ok(json!({
             "total": total,
             "shown": shown,
+            "drawnMatches": drawn_matches,
+            "drawnBits": encode_base64(&drawn_bits),
             "matches": matches,
             "unloadedCapped": unloaded_capped,
             "unindexed": unindexed,
@@ -710,29 +741,7 @@ impl Space {
     }
 
     async fn read_groups(&self, column: &str) -> Result<Groups> {
-        let dataset: Dataset =
-            lance_csr::open_lance_dataset(&self.path, Some(self.version), &Default::default())
-                .await?;
-        let rows = self
-            .batch
-            .column_by_name("row")
-            .unwrap()
-            .as_primitive::<UInt64Type>()
-            .values();
-        let mut values: Vec<Option<String>> = Vec::with_capacity(rows.len());
-        for chunk in rows.chunks(CHUNK) {
-            let batch = dataset
-                .take(
-                    chunk,
-                    ProjectionRequest::from_columns([column], dataset.schema()),
-                )
-                .await?;
-            let text = cast(batch.column(0), &DataType::Utf8)?;
-            let text = text.as_string::<i32>();
-            values.extend(
-                (0..text.len()).map(|i| text.is_valid(i).then(|| text.value(i).to_string())),
-            );
-        }
+        let values = self.read_loaded_column(column).await?;
         let mut counts: HashMap<String, usize> = HashMap::new();
         let values: Vec<String> = values
             .into_iter()
@@ -916,8 +925,8 @@ pub fn compile_filter(
                     c.field,
                     field.data_type()
                 );
-                let escaped = escape_like(&c.value.to_lowercase());
-                format!("lower({ident}) LIKE '%{escaped}%' ESCAPE '\\'")
+                let escaped = escape_regex(&c.value);
+                format!("regexp_like({ident}, '{escaped}', 'i')")
             }
             RowOperator::Equals | RowOperator::Greater | RowOperator::Less => {
                 let op = match c.operator {
@@ -935,17 +944,40 @@ pub fn compile_filter(
     Ok(parts.join(" AND "))
 }
 
-fn escape_like(value: &str) -> String {
+fn escape_regex(value: &str) -> String {
     let mut out = String::with_capacity(value.len());
     for ch in value.chars() {
         match ch {
             '\'' => out.push_str("''"),
-            '\\' | '%' | '_' => {
+            '\\' | '.' | '+' | '*' | '?' | '(' | ')' | '[' | ']' | '{' | '}' | '^' | '$' | '|' => {
                 out.push('\\');
                 out.push(ch);
             }
             other => out.push(other),
         }
+    }
+    out
+}
+
+fn encode_base64(bytes: &[u8]) -> String {
+    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
+    for chunk in bytes.chunks(3) {
+        let b0 = chunk[0] as usize;
+        let b1 = chunk.get(1).copied().unwrap_or(0) as usize;
+        let b2 = chunk.get(2).copied().unwrap_or(0) as usize;
+        out.push(TABLE[b0 >> 2] as char);
+        out.push(TABLE[((b0 & 0x03) << 4) | (b1 >> 4)] as char);
+        out.push(if chunk.len() > 1 {
+            TABLE[((b1 & 0x0f) << 2) | (b2 >> 6)] as char
+        } else {
+            '='
+        });
+        out.push(if chunk.len() > 2 {
+            TABLE[b2 & 0x3f] as char
+        } else {
+            '='
+        });
     }
     out
 }
@@ -990,26 +1022,53 @@ fn format_literal(dtype: &DataType, name: &str, raw: &str) -> Result<String> {
     }
 }
 
-async fn find_unindexed_columns(dataset: &Dataset, columns: &[String]) -> Vec<String> {
+/// Returns condition column names that have no Lance index applicable to their operator.
+/// Matches Lance 15.0.0's scalar index parsers (`NGram` for `regexp_like` with >= 3 chars,
+/// `BTree`/`Bitmap`/`ZoneMap` for equality/null, `BTree`/`ZoneMap` for range comparisons).
+async fn find_unindexed_columns(dataset: &Dataset, conditions: &[RowCondition]) -> Vec<String> {
     let Ok(indices) = dataset.load_indices().await else {
-        return columns.to_vec();
+        let mut cols: Vec<String> = conditions.iter().map(|c| c.field.clone()).collect();
+        cols.dedup();
+        return cols;
     };
-    let mut indexed_ids: HashSet<i32> = HashSet::new();
-    for idx in indices.iter() {
-        for &fid in &idx.fields {
-            indexed_ids.insert(fid);
+    let ds_schema = dataset.schema();
+    let mut unindexed = Vec::new();
+    for c in conditions {
+        if unindexed.iter().any(|name| name == &c.field) {
+            continue;
+        }
+        let Some(field) = ds_schema.field(c.field.as_str()) else {
+            unindexed.push(c.field.clone());
+            continue;
+        };
+        let usable = indices.iter().any(|idx| {
+            if !idx.fields.contains(&field.id) {
+                return false;
+            }
+            let url = idx
+                .index_details
+                .as_ref()
+                .map(|d| d.type_url.as_str())
+                .unwrap_or("");
+            match c.operator {
+                RowOperator::Contains => {
+                    c.value.chars().count() >= 3 && url.ends_with("NGramIndexDetails")
+                }
+                RowOperator::Equals | RowOperator::Null => {
+                    url.ends_with("BTreeIndexDetails")
+                        || url.ends_with("BitmapIndexDetails")
+                        || url.ends_with("ZoneMapIndexDetails")
+                }
+                RowOperator::Greater | RowOperator::Less => {
+                    url.ends_with("BTreeIndexDetails") || url.ends_with("ZoneMapIndexDetails")
+                }
+            }
+        });
+        if !usable {
+            unindexed.push(c.field.clone());
         }
     }
-    columns
-        .iter()
-        .filter(|name| {
-            !dataset
-                .schema()
-                .field(name.as_str())
-                .is_some_and(|f| indexed_ids.contains(&f.id))
-        })
-        .cloned()
-        .collect()
+    unindexed
 }
 
 fn add(mut a: Vec<f64>, b: Vec<f64>) -> Vec<f64> {
@@ -1183,10 +1242,10 @@ mod tests {
             compile_filter(
                 &schema,
                 &allowed,
-                &[cond("name", RowOperator::Contains, "50%_o'brien")]
+                &[cond("name", RowOperator::Contains, "50%_o'brien.+(x)")]
             )
             .unwrap(),
-            r"lower(`name`) LIKE '%50\%\_o''brien%' ESCAPE '\'"
+            r"regexp_like(`name`, '50%_o''brien\.\+\(x\)', 'i')"
         );
         assert_eq!(
             compile_filter(
@@ -1374,8 +1433,23 @@ mod tests {
 
         // Quick-search suggestions on default name column and switched text column
         let s = space.suggest("name", "ali").await.unwrap();
-        assert_eq!(s["total"], 1);
+        assert_eq!(s["suggestions"].as_array().unwrap().len(), 1);
+        assert_eq!(s["more"], false);
         let s2 = space.suggest("tag", "even").await.unwrap();
-        assert_eq!(s2["total"], 6);
+        assert_eq!(s2["suggestions"].as_array().unwrap().len(), 6);
+        assert_eq!(s2["more"], false);
+
+        // Broad match highlights all drawn points via drawnBits (even beyond list cap)
+        let broad = space
+            .find(&[RowCondition {
+                field: "tag".into(),
+                operator: RowOperator::Equals,
+                value: "even".into(),
+            }])
+            .await
+            .unwrap();
+        assert_eq!(broad["total"], 6);
+        assert_eq!(broad["drawnMatches"], 6);
+        assert!(!broad["drawnBits"].as_str().unwrap().is_empty());
     }
 }
