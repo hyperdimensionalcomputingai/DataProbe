@@ -292,22 +292,18 @@ export function mergeGraph(
   current: Graph,
   incoming: Graph,
   limit: number,
+  prioritizeIncoming = false,
 ): Graph {
-  const nodes = new Map(
-    current.nodes.slice(0, limit).map((node) => [node.id, node]),
-  );
-  for (const node of incoming.nodes) {
+  const firstNodes = prioritizeIncoming ? incoming.nodes : current.nodes;
+  const secondNodes = prioritizeIncoming ? current.nodes : incoming.nodes;
+  const nodes = new Map<string, Entity>();
+  for (const node of [...firstNodes, ...secondNodes]) {
     if (!nodes.has(node.id) && nodes.size < limit) nodes.set(node.id, node);
   }
-  const edges = new Map(
-    current.edges
-      .filter(
-        (edge) => nodes.has(edge.source ?? "") && nodes.has(edge.target ?? ""),
-      )
-      .slice(0, limit * 2)
-      .map((edge) => [edge.id, edge]),
-  );
-  for (const edge of incoming.edges) {
+  const firstEdges = prioritizeIncoming ? incoming.edges : current.edges;
+  const secondEdges = prioritizeIncoming ? current.edges : incoming.edges;
+  const edges = new Map<string, Entity>();
+  for (const edge of [...firstEdges, ...secondEdges]) {
     if (
       !edges.has(edge.id) &&
       edges.size < limit * 2 &&

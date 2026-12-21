@@ -1279,7 +1279,12 @@ export function ProbeApp({ provider }: { provider: Provider }) {
       if (ticket !== generation.current) return;
       rememberExploration();
       const before = graphRef.current,
-        next = mergeGraph(before, incoming.graph, settings.nodeLimit);
+        next = mergeGraph(
+          before,
+          incoming.graph,
+          settings.nodeLimit,
+          mode === "neighbourhood",
+        );
       const addition = addedIds(before, next);
       setExpansions((current) => ({
         ...current,
@@ -1761,9 +1766,11 @@ export function ProbeApp({ provider }: { provider: Provider }) {
         graphRef.current,
         { nodes: [full], edges: [], truncated: false },
         settings.nodeLimit,
+        true,
       );
       setGraph(next);
       graphRef.current = next;
+      setHiddenTypes((v) => v.filter((t) => t !== full.label));
       setView("graph");
       setSelection({ kind: "entity", entity: full });
       setInspector(true);

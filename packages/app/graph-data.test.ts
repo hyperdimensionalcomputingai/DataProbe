@@ -346,3 +346,59 @@ it("keeps only matching relationships in a table even when their endpoints stay"
     ),
   ).toEqual(["p"]);
 });
+
+it("prioritizes incoming nodes and edges when the stage is already at nodeLimit", () => {
+  const node = (id: string): Entity => ({
+    id,
+    label: "Scholar",
+    table: "Scholar",
+    key: id,
+    properties: {},
+    source: null,
+    target: null,
+  });
+  const edge = (id: string, source: string, target: string): Entity => ({
+    id,
+    label: "MENTORED",
+    table: "MENTORED",
+    key: id,
+    properties: {},
+    source,
+    target,
+  });
+  const current: Graph = {
+    nodes: [node("old-1"), node("old-2"), node("old-3")],
+    edges: [edge("e-old", "old-1", "old-2")],
+    truncated: false,
+  };
+  const incoming: Graph = {
+    nodes: [node("bohr"), node("heisenberg")],
+    edges: [edge("e-bohr", "bohr", "heisenberg")],
+    truncated: true,
+  };
+
+  // Default behavior preserves existing nodes up to the limit.
+  const defaultMerged = mergeGraph(current, incoming, 3);
+  expect(defaultMerged.nodes.map((n) => n.id)).toEqual([
+    "old-1",
+    "old-2",
+    "old-3",
+  ]);
+  expect(defaultMerged.edges).toEqual(current.edges);
+  expect(defaultMerged.truncated).toBe(true);
+
+  // Prioritizing incoming keeps the requested node and its neighbours visible.
+  const focused = mergeGraph(current, incoming, 3, true);
+  expect(focused.nodes.map((n) => n.id)).toEqual([
+    "bohr",
+    "heisenberg",
+    "old-1",
+  ]);
+  expect(focused.edges.map((e) => e.id)).toEqual(["e-bohr"]);
+  expect(focused.truncated).toBe(true);
+
+  const view = neighbourhoodView(focused, "bohr", []);
+  const visible = filterGraph(focused, [], 3, "", view.hiddenIds);
+  expect(visible.nodes.map((n) => n.id)).toEqual(["bohr", "heisenberg"]);
+  expect(visible.edges.map((e) => e.id)).toEqual(["e-bohr"]);
+});
