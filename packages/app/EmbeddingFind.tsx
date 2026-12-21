@@ -1,7 +1,9 @@
-// Self-contained Find points popover for the Embeddings view.
-// Keeps typing, suggestions, and draft condition state local so keystrokes
-// never trigger redraws of the 25k-point plot.
+// Persistent toolbar search box and contextual popover for the Embeddings view.
+// Keeps typing, suggestions, and draft filter state local so keystrokes never
+// trigger redraws of the 25k-point plot.
 import { useEffect, useRef, useState } from "react";
+import { FontAwesomeIcon } from "@fortawesome/react-fontawesome";
+import { faMagnifyingGlass, faXmark } from "@fortawesome/free-solid-svg-icons";
 import { ErrorText, shownError, type ShownError } from "./ErrorText";
 import type { PropertyRule } from "./exploration";
 
@@ -19,7 +21,6 @@ export type FindPoint = {
 
 export type FindMatch = FindPoint & {
   loaded: boolean;
-  drawn: boolean;
   values: unknown[];
 };
 
@@ -62,6 +63,7 @@ export function EmbeddingFind({
   defaultSearchColumn,
   activeFind,
   selectedId,
+  clearNonce = 0,
   rpc,
   onResults,
   onPickPoint,
@@ -76,10 +78,12 @@ export function EmbeddingFind({
   defaultSearchColumn: string;
   activeFind?: FindResult;
   selectedId?: number;
+  /** Incremented by parent when Escape clears highlights so local state resets together. */
+  clearNonce?: number;
   rpc: <T>(op: string, body?: Record<string, unknown>) => Promise<T>;
   /** Called only when committed search results change or are cleared. */
   onResults: (result: FindResult | undefined, autoSelectId?: number) => void;
-  /** Shared selection + pendingFocus handler for suggestions and result clicks. */
+  /** Shared selection + focus handler for suggestions and result clicks. */
   onPickPoint: (id: number) => void;
   focusRequest?: EmbeddingFocusRequest;
   onFocusRequestHandled?: () => void;
@@ -90,20 +94,49 @@ export function EmbeddingFind({
   const [searchColumn, setSearchColumn] = useState(defaultSearchColumn);
   const [suggestions, setSuggestions] = useState<Suggestion[]>([]);
   const [moreSuggestions, setMoreSuggestions] = useState(false);
+  const [suggestionsSettled, setSuggestionsSettled] = useState(false);
+  const [activeSuggestion, setActiveSuggestion] = useState(-1);
+  // Advanced filter rules kept separate from quick search so both compose predictably.
   const [conditions, setConditions] = useState<PropertyRule[]>([]);
   const [draftField, setDraftField] = useState(colourable[0] ?? "");
   const [draftOp, setDraftOp] = useState<PropertyRule["operator"]>("equals");
   const [draftValue, setDraftValue] = useState("");
   const [finding, setFinding] = useState<string>();
   const [findError, setFindError] = useState<ShownError>();
+  const [committedText, setCommittedText] = useState("");
+  const [committedColumn, setCommittedColumn] = useState("");
 
   const rootRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLInputElement>(null);
   const findIdRef = useRef<string | undefined>(undefined);
   const suggestSeqRef = useRef(0);
   const handledNonceRef = useRef<number | undefined>(undefined);
+  const prevClearNonceRef = useRef(clearNonce);
   const spaceKeyRef = useRef(spaceKey);
   spaceKeyRef.current = spaceKey;
+
+  const cancelFind = () => {
+    if (findIdRef.current) {
+      void rpc("cancel", { requestId: findIdRef.current }).catch(() => {});
+      findIdRef.current = undefined;
+    }
+    setFinding(undefined);
+  };
+
+  const resetAll = (notifyParent: boolean) => {
+    cancelFind();
+    suggestSeqRef.current += 1;
+    setSuggestions([]);
+    setMoreSuggestions(false);
+    setSuggestionsSettled(false);
+    setActiveSuggestion(-1);
+    setFindError(undefined);
+    setConditions([]);
+    setSearchText("");
+    setCommittedText("");
+    setCommittedColumn("");
+    if (notifyParent) onResults(undefined);
+  };
 
   // Reset search state and cancel in-flight requests when the open space changes.
   useEffect(() => {
@@ -111,15 +144,7 @@ export function EmbeddingFind({
     setDraftField((prev) =>
       prev && colourable.includes(prev) ? prev : (colourable[0] ?? ""),
     );
-    setSuggestions([]);
-    setMoreSuggestions(false);
-    setFindError(undefined);
-    suggestSeqRef.current += 1;
-    if (findIdRef.current) {
-      void rpc("cancel", { requestId: findIdRef.current }).catch(() => {});
-      findIdRef.current = undefined;
-    }
-    setFinding(undefined);
+    resetAll(false);
     return () => {
       suggestSeqRef.current += 1;
       if (findIdRef.current) {
@@ -129,14 +154,14 @@ export function EmbeddingFind({
     };
   }, [spaceKey]);
 
-  // Focus the quick-search box whenever the popover opens.
+  // Reset local search state whenever parent triggers Escape clear.
   useEffect(() => {
-    if (open && textColumns.length > 0) {
-      requestAnimationFrame(() => inputRef.current?.focus());
-    }
-  }, [open, textColumns.length]);
+    if (clearNonce === prevClearNonceRef.current) return;
+    prevClearNonceRef.current = clearNonce;
+    resetAll(false);
+  }, [clearNonce]);
 
-  // Dismiss popover on outside pointer press while retaining active highlights.
+  // Dismiss popover on outside pointer press while retaining search text, selection, and highlights.
   useEffect(() => {
     if (!open) return;
     const onPointerDown = (e: PointerEvent) => {
@@ -149,24 +174,30 @@ export function EmbeddingFind({
 
   // Debounced quick-search suggestions over loaded rows only (no whole-table scan).
   useEffect(() => {
-    if (!searchColumn || !searchText.trim()) {
+    const trimmed = searchText.trim();
+    if (!searchColumn || !trimmed) {
       suggestSeqRef.current += 1;
       setSuggestions([]);
       setMoreSuggestions(false);
+      setSuggestionsSettled(false);
+      setActiveSuggestion(-1);
       return;
     }
+    setSuggestionsSettled(false);
+    setActiveSuggestion(-1);
     const seq = ++suggestSeqRef.current;
     const key = spaceKey;
     const timer = window.setTimeout(() => {
       rpc<{ column: string; suggestions: Suggestion[]; more: boolean }>(
         "embedding-suggest",
-        { ...target, field: searchColumn, text: searchText },
+        { ...target, field: searchColumn, text: trimmed },
       ).then(
         (res) => {
           if (suggestSeqRef.current !== seq || spaceKeyRef.current !== key)
             return;
           setSuggestions(res.suggestions);
           setMoreSuggestions(res.more);
+          setSuggestionsSettled(true);
         },
         () => {},
       );
@@ -176,34 +207,39 @@ export function EmbeddingFind({
     };
   }, [spaceKey, searchColumn, searchText]);
 
-  const cancelFind = () => {
-    if (findIdRef.current) {
-      void rpc("cancel", { requestId: findIdRef.current }).catch(() => {});
-      findIdRef.current = undefined;
-    }
-    setFinding(undefined);
-  };
-
-  const clearFind = () => {
+  const invalidateStaleResults = () => {
     cancelFind();
-    suggestSeqRef.current += 1;
-    setSuggestions([]);
-    setMoreSuggestions(false);
     setFindError(undefined);
-    setConditions([]);
-    setSearchText("");
-    onResults(undefined);
+    if (activeFind) onResults(undefined);
   };
 
-  const runFind = (rules: PropertyRule[]) => {
+  const runFind = (
+    quickText: string,
+    quickColumn: string,
+    extraConditions: PropertyRule[],
+  ) => {
+    const rules: PropertyRule[] = [];
+    const trimmed = quickText.trim();
+    if (trimmed && quickColumn) {
+      rules.push({
+        field: quickColumn,
+        operator: "contains",
+        value: trimmed,
+      });
+    }
+    rules.push(...extraConditions);
     if (rules.length === 0) {
-      clearFind();
+      resetAll(true);
       return;
     }
     cancelFind();
     suggestSeqRef.current += 1;
     setSuggestions([]);
     setMoreSuggestions(false);
+    setSuggestionsSettled(false);
+    setActiveSuggestion(-1);
+    setCommittedText(trimmed);
+    setCommittedColumn(trimmed ? quickColumn : "");
     const key = spaceKey;
     const requestId = crypto.randomUUID();
     findIdRef.current = requestId;
@@ -244,120 +280,207 @@ export function EmbeddingFind({
     handledNonceRef.current = focusRequest.nonce;
     setOpen(true);
     setShowFilters(true);
+    setSearchText("");
     setConditions([focusRequest.condition]);
-    runFind([focusRequest.condition]);
+    runFind("", searchColumn, [focusRequest.condition]);
     onFocusRequestHandled?.();
   }, [focusRequest, target.table, target.column]);
 
-  const summaryLabel = activeFind
-    ? `Find points · ${number(activeFind.total)} ${activeFind.total === 1 ? "match" : "matches"}`
-    : "Find points";
+  const hasTextColumns = textColumns.length > 0;
+  const hasDraft =
+    searchText.trim().length > 0 || conditions.length > 0 || !!activeFind;
+  const isStaleQuick =
+    !!activeFind &&
+    (searchText.trim() !== committedText ||
+      (committedText !== "" && searchColumn !== committedColumn));
+  const shownFind = isStaleQuick ? undefined : activeFind;
+  const trimmedQuery = searchText.trim();
+  const hasQuickHint = hasTextColumns && trimmedQuery.length > 0 && !shownFind;
+
+  const pickSuggestion = (s: Suggestion) => {
+    onPickPoint(s.i);
+    setSuggestions([]);
+    setMoreSuggestions(false);
+    setSuggestionsSettled(false);
+    setActiveSuggestion(-1);
+    setOpen(false);
+  };
+
+  const countLabel = shownFind
+    ? `${number(shownFind.total)} ${shownFind.total === 1 ? "match" : "matches"}`
+    : undefined;
 
   return (
     <div ref={rootRef} className="embedding-find">
-      <button
-        type="button"
-        className="embedding-find-trigger"
-        aria-expanded={open}
-        onClick={() => setOpen((v) => !v)}
-      >
-        {summaryLabel}
-      </button>
+      {hasTextColumns ? (
+        <div className="embedding-search-wrap">
+          <div className="embedding-search-box">
+            <FontAwesomeIcon
+              icon={faMagnifyingGlass}
+              className="embedding-search-icon"
+              aria-hidden="true"
+            />
+            <input
+              ref={inputRef}
+              type="search"
+              className="embedding-search-input"
+              aria-label="Search"
+              placeholder="Search"
+              value={searchText}
+              onFocus={() => setOpen(true)}
+              onClick={() => setOpen(true)}
+              onChange={(e) => {
+                const next = e.target.value;
+                setSearchText(next);
+                setOpen(true);
+                if (activeFind && next.trim() !== committedText) {
+                  invalidateStaleResults();
+                }
+              }}
+              onKeyDown={(e) => {
+                if (e.key === "ArrowDown" && suggestions.length > 0) {
+                  e.preventDefault();
+                  setOpen(true);
+                  setActiveSuggestion((prev) =>
+                    prev < suggestions.length - 1 ? prev + 1 : 0,
+                  );
+                } else if (e.key === "ArrowUp" && suggestions.length > 0) {
+                  e.preventDefault();
+                  setActiveSuggestion((prev) =>
+                    prev > 0 ? prev - 1 : suggestions.length - 1,
+                  );
+                } else if (e.key === "Enter") {
+                  e.preventDefault();
+                  if (
+                    activeSuggestion >= 0 &&
+                    activeSuggestion < suggestions.length
+                  ) {
+                    pickSuggestion(suggestions[activeSuggestion]);
+                  } else if (trimmedQuery || conditions.length > 0) {
+                    setOpen(true);
+                    runFind(searchText, searchColumn, conditions);
+                  }
+                }
+              }}
+            />
+            {hasDraft && (
+              <button
+                type="button"
+                className="embedding-search-clear"
+                aria-label="Clear search"
+                title="Clear search"
+                onClick={() => {
+                  resetAll(true);
+                  inputRef.current?.focus();
+                }}
+              >
+                <FontAwesomeIcon icon={faXmark} />
+              </button>
+            )}
+          </div>
+          {countLabel && (
+            <span className="small muted embedding-search-count" role="status">
+              {countLabel}
+            </span>
+          )}
+        </div>
+      ) : (
+        <button
+          type="button"
+          className="embedding-find-trigger"
+          aria-expanded={open}
+          onClick={() => {
+            setOpen((v) => !v);
+            setShowFilters(true);
+          }}
+        >
+          Filters{countLabel ? ` · ${countLabel}` : ""}
+        </button>
+      )}
+
       {open && (
         <div
           className="embedding-find-panel"
           role="dialog"
-          aria-label="Find points"
+          aria-label="Search options"
         >
-          <div className="embedding-find-head">
-            <strong>Find points</strong>
-            <button
-              type="button"
-              className="link small"
-              onClick={() => setOpen(false)}
-              aria-label="Close Find points"
-            >
-              Done
-            </button>
-          </div>
-          {textColumns.length > 0 && (
-            <div className="embedding-find-quick">
-              <div className="embedding-find-quick-row">
-                <input
-                  ref={inputRef}
-                  type="search"
-                  aria-label="Quick search"
-                  placeholder={`Search ${searchColumn}…`}
-                  value={searchText}
-                  onChange={(e) => setSearchText(e.target.value)}
-                  onKeyDown={(e) => {
-                    if (e.key === "Enter" && searchText.trim()) {
-                      e.preventDefault();
-                      const rule: PropertyRule = {
-                        field: searchColumn,
-                        operator: "contains",
-                        value: searchText,
-                      };
-                      setConditions([rule]);
-                      runFind([rule]);
+          {hasTextColumns && (
+            <div className="embedding-find-quick-row">
+              <label className="small muted">
+                Search in
+                <select
+                  aria-label="Search in column"
+                  value={searchColumn}
+                  onChange={(e) => {
+                    const next = e.target.value;
+                    suggestSeqRef.current += 1;
+                    setSuggestions([]);
+                    setMoreSuggestions(false);
+                    setSuggestionsSettled(false);
+                    setActiveSuggestion(-1);
+                    setSearchColumn(next);
+                    if (activeFind && next !== committedColumn) {
+                      invalidateStaleResults();
                     }
                   }}
-                />
-                <label className="small muted">
-                  in
-                  <select
-                    aria-label="Search in column"
-                    value={searchColumn}
-                    onChange={(e) => {
-                      suggestSeqRef.current += 1;
-                      setSuggestions([]);
-                      setMoreSuggestions(false);
-                      setSearchColumn(e.target.value);
-                    }}
-                  >
-                    {textColumns.map((col) => (
-                      <option key={col} value={col}>
-                        {col}
-                      </option>
-                    ))}
-                  </select>
-                </label>
-              </div>
-              {suggestions.length > 0 && (
-                <div className="embedding-find-section">
-                  <p className="small muted">
-                    Loaded rows (press Enter for whole table)
-                  </p>
-                  <ul
-                    className="embedding-suggestions"
-                    aria-label="Loaded row suggestions"
-                  >
-                    {suggestions.map((s) => (
-                      <li key={s.i}>
-                        <button
-                          type="button"
-                          className="link"
-                          onClick={() => {
-                            onPickPoint(s.i);
-                            setSuggestions([]);
-                            setMoreSuggestions(false);
-                          }}
-                        >
-                          {s.name}
-                          {s.value !== s.name && (
-                            <span className="muted"> · {s.value}</span>
-                          )}
-                        </button>
-                      </li>
-                    ))}
-                    {moreSuggestions && (
-                      <li className="small muted">
-                        More loaded matches available · press Enter to search
-                        the whole table
-                      </li>
-                    )}
-                  </ul>
-                </div>
+                >
+                  {textColumns.map((col) => (
+                    <option key={col} value={col}>
+                      {col}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              <button
+                type="button"
+                className="link small"
+                onClick={() => setOpen(false)}
+                aria-label="Close search panel"
+              >
+                Done
+              </button>
+            </div>
+          )}
+
+          {hasQuickHint && (
+            <div className="embedding-find-section">
+              <p className="small muted embedding-find-hint">
+                Press Enter to search all rows
+              </p>
+              {suggestions.length > 0 ? (
+                <ul
+                  className="embedding-suggestions"
+                  aria-label="Loaded row suggestions"
+                >
+                  {suggestions.map((s, idx) => (
+                    <li key={s.i}>
+                      <button
+                        type="button"
+                        className={
+                          idx === activeSuggestion
+                            ? "link embedding-suggestion-active"
+                            : "link"
+                        }
+                        aria-selected={idx === activeSuggestion}
+                        onClick={() => pickSuggestion(s)}
+                      >
+                        {s.name}
+                        {s.value !== s.name && (
+                          <span className="muted"> · {s.value}</span>
+                        )}
+                      </button>
+                    </li>
+                  ))}
+                  {moreSuggestions && (
+                    <li className="small muted">
+                      More loaded matches available
+                    </li>
+                  )}
+                </ul>
+              ) : (
+                suggestionsSettled && (
+                  <p className="small muted">No matches among loaded rows.</p>
+                )
               )}
             </div>
           )}
@@ -376,9 +499,14 @@ export function EmbeddingFind({
                 Cancel
               </button>
             )}
-            {(activeFind || conditions.length > 0 || searchText) && (
-              <button type="button" className="small" onClick={clearFind}>
-                Clear
+            {!hasTextColumns && (
+              <button
+                type="button"
+                className="link small"
+                onClick={() => setOpen(false)}
+                aria-label="Close filters"
+              >
+                Done
               </button>
             )}
           </div>
@@ -433,7 +561,7 @@ export function EmbeddingFind({
                       ];
                       setConditions(next);
                       setDraftValue("");
-                      runFind(next);
+                      runFind(searchText, searchColumn, next);
                     }
                   }}
                 />
@@ -473,10 +601,12 @@ export function EmbeddingFind({
               )}
               <button
                 type="button"
-                disabled={conditions.length === 0 || !!finding}
-                onClick={() => runFind(conditions)}
+                disabled={
+                  (conditions.length === 0 && !trimmedQuery) || !!finding
+                }
+                onClick={() => runFind(searchText, searchColumn, conditions)}
               >
-                Search whole table
+                Search all rows
               </button>
             </div>
           )}
@@ -487,23 +617,24 @@ export function EmbeddingFind({
             </div>
           )}
 
-          {activeFind && (
+          {shownFind && (
             <div className="embedding-find-results">
               <p className="small muted" role="status">
-                Whole table: {number(activeFind.total)}{" "}
-                {activeFind.total === 1 ? "match" : "matches"}
-                {activeFind.drawnMatches > 0 &&
-                  ` · ${number(activeFind.drawnMatches)} highlighted on plot`}
-                {activeFind.total > activeFind.shown &&
-                  ` · listing first ${number(activeFind.shown)}`}
-                {activeFind.unloadedCapped &&
-                  " · some unloaded matches omitted"}
-                {activeFind.unindexed.length > 0 &&
-                  ` · no applicable index on ${activeFind.unindexed.join(", ")}`}
+                Whole table:{" "}
+                {shownFind.total === 0
+                  ? "no matches"
+                  : `${number(shownFind.total)} ${shownFind.total === 1 ? "match" : "matches"}`}
+                {shownFind.drawnMatches > 0 &&
+                  ` · ${number(shownFind.drawnMatches)} highlighted on plot`}
+                {shownFind.total > shownFind.shown &&
+                  ` · listing first ${number(shownFind.shown)}`}
+                {shownFind.unloadedCapped && " · some unloaded matches omitted"}
+                {shownFind.unindexed.length > 0 &&
+                  ` · no index on ${shownFind.unindexed.join(", ")}`}
               </p>
-              {activeFind.matches.length > 0 && (
+              {shownFind.matches.length > 0 && (
                 <ul className="embedding-match-list">
-                  {activeFind.matches.map((m) => {
+                  {shownFind.matches.map((m) => {
                     const id = pointNodeId(m);
                     // Avoid repeating the display name when the only condition value matches it.
                     const extras = m.values
@@ -512,7 +643,7 @@ export function EmbeddingFind({
                         (val, idx) =>
                           !(
                             val === m.name &&
-                            conditions.length === 1 &&
+                            m.values.length === 1 &&
                             idx === 0
                           ),
                       );

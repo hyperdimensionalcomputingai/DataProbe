@@ -23,7 +23,7 @@ use nalgebra::DMatrix;
 use rayon::prelude::*;
 use serde_json::{json, Value};
 use std::{
-    collections::{HashMap, HashSet},
+    collections::HashMap,
     sync::{Arc, Mutex},
 };
 
@@ -65,6 +65,8 @@ struct Groups {
     ranks: Vec<u32>,
 }
 
+type CachedText = Arc<(String, Vec<Option<String>>)>;
+
 /// One table's vectors held for viewing.
 pub struct Space {
     pub table: String,
@@ -94,10 +96,10 @@ pub struct Space {
     /// Sorted table row offsets of `drawn` points (same order as `drawn`), so `find()` can mark
     /// every matching drawn point in a compact bitset without loading extra state.
     drawn_rows: Vec<u64>,
-    drawn_set: HashSet<usize>,
     groups: Mutex<Option<Groups>>,
     /// Single cached non-`name` text column for quick-search suggestions on loaded rows.
-    cached_text: Mutex<Option<(String, Vec<Option<String>>)>>,
+    /// Wrapped in `Arc` so concurrent callers keep a consistent `(column, values)` snapshot.
+    cached_text: Mutex<Option<CachedText>>,
 }
 
 /// Reads, samples and projects one embedding column of a source table.
@@ -224,7 +226,12 @@ pub async fn open(source: &Source, table: &str, column: &str, budget_mib: usize)
             norm
         })
         .collect();
-    let (coords, explained, mean, axes) = project(&vectors, dimension);
+    let Projection {
+        coords,
+        explained,
+        mean,
+        axes,
+    } = project(&vectors, dimension);
     let base = concat_batches(&parts[0].schema(), &parts)?;
     let mut columns: Vec<(String, ArrayRef)> = base
         .schema()
@@ -255,7 +262,6 @@ pub async fn open(source: &Source, table: &str, column: &str, budget_mib: usize)
         .into_iter()
         .map(|i| i as usize)
         .collect();
-    let drawn_set: HashSet<usize> = drawn.iter().copied().collect();
     let batch = RecordBatch::try_from_iter(columns)?;
     let loaded_row_offsets = batch
         .column_by_name("row")
@@ -286,7 +292,6 @@ pub async fn open(source: &Source, table: &str, column: &str, budget_mib: usize)
         default_colour,
         drawn,
         drawn_rows,
-        drawn_set,
         groups: Mutex::new(None),
         cached_text: Mutex::new(None),
     })
@@ -469,7 +474,7 @@ impl Space {
         let d = self.dimension;
         let values = cast(list.values(), &DataType::Float32)?;
         let values = values.as_primitive::<Float32Type>();
-        let (unit_vec, norm) = extract_unit_vector(&list, values, d, 0)
+        let (unit_vec, norm) = extract_unit_vector(list, values, d, 0)
             .with_context(|| format!("Row {row} has a null or non-finite vector"))?;
         let coords = self.project_unit(&unit_vec);
         let name = self.row_name(&batch, 0, row)?;
@@ -495,13 +500,6 @@ impl Space {
             return Ok(json!({"column": column, "suggestions": [], "more": false}));
         }
         let use_name = self.name_column.as_deref() == Some(column);
-        if !use_name {
-            let cached = matches!(&*self.cached_text.lock().unwrap(), Some((c, _)) if c == column);
-            if !cached {
-                let vals = self.read_loaded_column(column).await?;
-                *self.cached_text.lock().unwrap() = Some((column.to_string(), vals));
-            }
-        }
         let mut suggestions = Vec::with_capacity(SUGGEST_MAX);
         let mut more = false;
         if use_name {
@@ -509,7 +507,9 @@ impl Space {
                 let val = self.name(i);
                 if val.to_lowercase().contains(&needle) {
                     if suggestions.len() < SUGGEST_MAX {
-                        suggestions.push(json!({"i": i, "row": self.loaded_rows()[i], "value": val, "name": val}));
+                        suggestions.push(
+                            json!({"i": i, "row": self.loaded_rows()[i], "value": val, "name": val}),
+                        );
                     } else {
                         more = true;
                         break;
@@ -517,13 +517,26 @@ impl Space {
                 }
             }
         } else {
-            let guard = self.cached_text.lock().unwrap();
-            let (_, vals) = guard.as_ref().unwrap();
-            for (i, val) in vals.iter().enumerate() {
+            let cached = {
+                let guard = self.cached_text.lock().unwrap();
+                guard.as_ref().filter(|entry| entry.0 == column).cloned()
+            };
+            let entry = match cached {
+                Some(entry) => entry,
+                None => {
+                    let vals = self.read_loaded_column(column).await?;
+                    let fresh = Arc::new((column.to_string(), vals));
+                    *self.cached_text.lock().unwrap() = Some(fresh.clone());
+                    fresh
+                }
+            };
+            for (i, val) in entry.1.iter().enumerate() {
                 let Some(val) = val else { continue };
                 if val.to_lowercase().contains(&needle) {
                     if suggestions.len() < SUGGEST_MAX {
-                        suggestions.push(json!({"i": i, "row": self.loaded_rows()[i], "value": val, "name": self.name(i)}));
+                        suggestions.push(
+                            json!({"i": i, "row": self.loaded_rows()[i], "value": val, "name": self.name(i)}),
+                        );
                     } else {
                         more = true;
                         break;
@@ -591,6 +604,8 @@ impl Space {
         let mut total = 0usize;
         let mut drawn_matches = 0usize;
         let mut drawn_bits = vec![0u8; self.drawn.len().div_ceil(8)];
+        let mut drawn_cursor = 0usize;
+        let drawn_rows = &self.drawn_rows;
         let mut kept: Vec<(u64, Vec<Value>)> = Vec::new();
         while let Some(batch) = stream.try_next().await? {
             let n = batch.num_rows();
@@ -601,9 +616,39 @@ impl Space {
                 .as_primitive::<UInt64Type>();
             for r in 0..n {
                 let row = offsets.value(r);
-                if let Ok(pos) = self.drawn_rows.binary_search(&row) {
-                    drawn_bits[pos >> 3] |= 1 << (pos & 7);
-                    drawn_matches += 1;
+                let hit = if drawn_cursor < drawn_rows.len() {
+                    let cur = drawn_rows[drawn_cursor];
+                    if row == cur {
+                        let pos = drawn_cursor;
+                        drawn_cursor += 1;
+                        Some(pos)
+                    } else if row > cur {
+                        let tail = &drawn_rows[drawn_cursor..];
+                        match tail.binary_search(&row) {
+                            Ok(rel) => {
+                                let pos = drawn_cursor + rel;
+                                drawn_cursor = pos + 1;
+                                Some(pos)
+                            }
+                            Err(rel) => {
+                                drawn_cursor += rel;
+                                None
+                            }
+                        }
+                    } else {
+                        drawn_rows.binary_search(&row).ok()
+                    }
+                } else if drawn_rows.last().is_some_and(|&last| row <= last) {
+                    drawn_rows.binary_search(&row).ok()
+                } else {
+                    None
+                };
+                if let Some(pos) = hit {
+                    let mask = 1 << (pos & 7);
+                    if drawn_bits[pos >> 3] & mask == 0 {
+                        drawn_bits[pos >> 3] |= mask;
+                        drawn_matches += 1;
+                    }
                 }
                 if kept.len() < FIND_MAX {
                     let vals = conditions
@@ -636,7 +681,6 @@ impl Space {
                     "y": ys[i],
                     "z": zs[i],
                     "loaded": true,
-                    "drawn": self.drawn_set.contains(&i),
                     "values": vals,
                 }));
             } else {
@@ -650,7 +694,6 @@ impl Space {
                     "y": Value::Null,
                     "z": Value::Null,
                     "loaded": false,
-                    "drawn": false,
                     "values": vals,
                 }));
                 unloaded_positions.push((pos, row));
@@ -684,7 +727,7 @@ impl Space {
             let name_arr = names.as_ref().map(|a| a.as_string::<i32>());
 
             for (idx, &(pos, row)) in to_project.iter().enumerate() {
-                let Some((unit, _)) = extract_unit_vector(&list, values, d, idx) else {
+                let Some((unit, _)) = extract_unit_vector(list, values, d, idx) else {
                     continue;
                 };
                 let p = self.project_unit(&unit);
@@ -791,6 +834,7 @@ fn extract_unit_vector(
 }
 
 /// The `k` rows of `unit` (row-major, `d` per row) most similar to row `at`, most similar first.
+#[cfg(test)]
 fn top_k(unit: &[f32], d: usize, at: usize, k: usize) -> Vec<(usize, f32)> {
     let query = &unit[at * d..(at + 1) * d];
     top_k_query(unit, d, query, Some(at), k)
@@ -832,12 +876,19 @@ fn dot(a: &[f32], b: &[f32]) -> f32 {
     lanes.iter().sum::<f32>() + tail
 }
 
+struct Projection {
+    coords: Vec<[f32; 3]>,
+    explained: [f64; 3],
+    mean: Vec<f32>,
+    axes: [Vec<f32>; 3],
+}
+
 /// The rows' scores on their first three principal components, the share of variance each explains,
 /// and the mean and principal axes (as `f32`) so unloaded rows can be projected on demand.
 /// Uses randomized SVD: a seeded sketch, three power iterations, then the eigenvectors of a small
 /// Gram matrix. The vectors are centred implicitly, so no matrix larger than n × 13 or d × 13 is
 /// made besides the vectors themselves.
-fn project(x: &[f32], d: usize) -> (Vec<[f32; 3]>, [f64; 3], Vec<f32>, [Vec<f32>; 3]) {
+fn project(x: &[f32], d: usize) -> Projection {
     let n = x.len() / d;
     let width = 13.min(n).min(d);
     let mean: Vec<f64> = x
@@ -891,7 +942,12 @@ fn project(x: &[f32], d: usize) -> (Vec<[f32; 3]>, [f64; 3], Vec<f32>, [Vec<f32>
             .for_each(|(p, s)| p[c] = *s as f32);
     }
     let mean_f32: Vec<f32> = mean.into_iter().map(|m| m as f32).collect();
-    (coords, explained, mean_f32, axes)
+    Projection {
+        coords,
+        explained,
+        mean: mean_f32,
+        axes,
+    }
 }
 
 /// Compiles `RowCondition`s into a single Lance SQL filter expression using AND semantics.
@@ -925,8 +981,8 @@ pub fn compile_filter(
                     c.field,
                     field.data_type()
                 );
-                let escaped = escape_regex(&c.value);
-                format!("regexp_like({ident}, '{escaped}', 'i')")
+                let escaped = escape_like(&c.value);
+                format!("{ident} ILIKE '%{escaped}%' ESCAPE '\\'")
             }
             RowOperator::Equals | RowOperator::Greater | RowOperator::Less => {
                 let op = match c.operator {
@@ -944,12 +1000,12 @@ pub fn compile_filter(
     Ok(parts.join(" AND "))
 }
 
-fn escape_regex(value: &str) -> String {
+fn escape_like(value: &str) -> String {
     let mut out = String::with_capacity(value.len());
     for ch in value.chars() {
         match ch {
             '\'' => out.push_str("''"),
-            '\\' | '.' | '+' | '*' | '?' | '(' | ')' | '[' | ']' | '{' | '}' | '^' | '$' | '|' => {
+            '\\' | '%' | '_' => {
                 out.push('\\');
                 out.push(ch);
             }
@@ -1022,9 +1078,10 @@ fn format_literal(dtype: &DataType, name: &str, raw: &str) -> Result<String> {
     }
 }
 
-/// Returns condition column names that have no Lance index applicable to their operator.
-/// Matches Lance 15.0.0's scalar index parsers (`NGram` for `regexp_like` with >= 3 chars,
-/// `BTree`/`Bitmap`/`ZoneMap` for equality/null, `BTree`/`ZoneMap` for range comparisons).
+/// Returns condition column names that have no Lance index type potentially applicable to their
+/// operator. For `contains`, an N-gram index may still fall back to a scan when the query has no
+/// usable trigram (for example short strings or punctuation), so callers should not promise index
+/// acceleration for every `contains` query.
 async fn find_unindexed_columns(dataset: &Dataset, conditions: &[RowCondition]) -> Vec<String> {
     let Ok(indices) = dataset.load_indices().await else {
         let mut cols: Vec<String> = conditions.iter().map(|c| c.field.clone()).collect();
@@ -1041,7 +1098,7 @@ async fn find_unindexed_columns(dataset: &Dataset, conditions: &[RowCondition]) 
             unindexed.push(c.field.clone());
             continue;
         };
-        let usable = indices.iter().any(|idx| {
+        let has_matching_index = indices.iter().any(|idx| {
             if !idx.fields.contains(&field.id) {
                 return false;
             }
@@ -1051,9 +1108,7 @@ async fn find_unindexed_columns(dataset: &Dataset, conditions: &[RowCondition]) 
                 .map(|d| d.type_url.as_str())
                 .unwrap_or("");
             match c.operator {
-                RowOperator::Contains => {
-                    c.value.chars().count() >= 3 && url.ends_with("NGramIndexDetails")
-                }
+                RowOperator::Contains => url.ends_with("NGramIndexDetails"),
                 RowOperator::Equals | RowOperator::Null => {
                     url.ends_with("BTreeIndexDetails")
                         || url.ends_with("BitmapIndexDetails")
@@ -1064,7 +1119,7 @@ async fn find_unindexed_columns(dataset: &Dataset, conditions: &[RowCondition]) 
                 }
             }
         });
-        if !usable {
+        if !has_matching_index {
             unindexed.push(c.field.clone());
         }
     }
@@ -1181,7 +1236,9 @@ mod tests {
                 2.0,
             ]);
         }
-        let (coords, explained, _, _) = project(&x, d);
+        let Projection {
+            coords, explained, ..
+        } = project(&x, d);
         assert!(
             explained[0] > 0.85 && explained[1] > 0.05 && explained[2] < 0.01,
             "{explained:?}"
@@ -1195,7 +1252,7 @@ mod tests {
             / (first.iter().map(|a| a * a).sum::<f64>() * along.iter().map(|b| b * b).sum::<f64>())
                 .sqrt();
         assert!(correlation.abs() > 0.99, "{correlation}");
-        assert_eq!(project(&x, d).0, coords, "deterministic");
+        assert_eq!(project(&x, d).coords, coords, "deterministic");
     }
 
     #[test]
@@ -1242,10 +1299,10 @@ mod tests {
             compile_filter(
                 &schema,
                 &allowed,
-                &[cond("name", RowOperator::Contains, "50%_o'brien.+(x)")]
+                &[cond("name", RowOperator::Contains, r"50%_o'brien\x")]
             )
             .unwrap(),
-            r"regexp_like(`name`, '50%_o''brien\.\+\(x\)', 'i')"
+            r"`name` ILIKE '%50\%\_o''brien\\x%' ESCAPE '\'"
         );
         assert_eq!(
             compile_filter(
@@ -1314,10 +1371,10 @@ mod tests {
             Some("50% off"),
             Some("O'Brien"),
             None,
-            Some("Carol"),
-            Some("Dave"),
-            Some("Eve"),
-            Some("Frank"),
+            Some(r"a\b"),
+            Some(r"a.b\c"),
+            Some("ab"),
+            Some("a%"),
             Some("Grace"),
             Some("Heidi"),
             Some("Ivan"),
@@ -1420,6 +1477,39 @@ mod tests {
             .unwrap();
         assert_eq!(res["total"], 1);
 
+        // Literal backslash escaping (must not match "ab" or "a%")
+        let res = space
+            .find(&[RowCondition {
+                field: "name".into(),
+                operator: RowOperator::Contains,
+                value: r"a\b".into(),
+            }])
+            .await
+            .unwrap();
+        assert_eq!(res["total"], 1);
+        assert_eq!(res["matches"][0]["name"], r"a\b");
+
+        let res = space
+            .find(&[RowCondition {
+                field: "name".into(),
+                operator: RowOperator::Contains,
+                value: r"a.b\c".into(),
+            }])
+            .await
+            .unwrap();
+        assert_eq!(res["total"], 1);
+        assert_eq!(res["matches"][0]["name"], r"a.b\c");
+
+        let res = space
+            .find(&[RowCondition {
+                field: "name".into(),
+                operator: RowOperator::Contains,
+                value: r"\".into(),
+            }])
+            .await
+            .unwrap();
+        assert_eq!(res["total"], 2);
+
         // Null check
         let res = space
             .find(&[RowCondition {
@@ -1438,18 +1528,105 @@ mod tests {
         let s2 = space.suggest("tag", "even").await.unwrap();
         assert_eq!(s2["suggestions"].as_array().unwrap().len(), 6);
         assert_eq!(s2["more"], false);
+    }
 
-        // Broad match highlights all drawn points via drawnBits (even beyond list cap)
-        let broad = space
+    #[tokio::test]
+    async fn broad_match_highlights_all_drawn_rows_beyond_find_max() {
+        use arrow::array::{Int32Array, RecordBatchIterator};
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("many.lance");
+        let path_str = path.to_str().unwrap();
+        let d = 8i32;
+        let n = FIND_MAX + 100; // 600 rows, exceeding FIND_MAX (500)
+        let schema = Arc::new(Schema::new(vec![
+            ArrowField::new("id", DataType::Int32, false),
+            ArrowField::new("name", DataType::Utf8, false),
+            ArrowField::new("tag", DataType::Utf8, false),
+            ArrowField::new(
+                "embedding",
+                DataType::FixedSizeList(
+                    Arc::new(ArrowField::new("item", DataType::Float32, false)),
+                    d,
+                ),
+                false,
+            ),
+        ]));
+        let mut flat = Vec::with_capacity(n * d as usize);
+        for i in 0..n {
+            for j in 0..d as usize {
+                flat.push(if j == (i % d as usize) { 1.0 } else { 0.01 });
+            }
+        }
+        let batch = RecordBatch::try_new(
+            schema.clone(),
+            vec![
+                Arc::new(Int32Array::from_iter_values(0..n as i32)),
+                Arc::new(StringArray::from_iter_values(
+                    (0..n).map(|i| format!("item_{i}")),
+                )),
+                Arc::new(StringArray::from_iter_values((0..n).map(|_| "all"))),
+                Arc::new(
+                    FixedSizeListArray::try_new(
+                        Arc::new(ArrowField::new("item", DataType::Float32, false)),
+                        d,
+                        Arc::new(Float32Array::from(flat)),
+                        None,
+                    )
+                    .unwrap(),
+                ),
+            ],
+        )
+        .unwrap();
+        let reader = RecordBatchIterator::new(vec![Ok(batch)], schema);
+        let dataset = Dataset::write(reader, path_str, None).await.unwrap();
+        let fields: Vec<Field> = dataset
+            .schema()
+            .fields
+            .iter()
+            .map(|f| crate::values::field(&arrow::datatypes::Field::from(f)))
+            .collect();
+        let source = Source {
+            source_id: "s1".into(),
+            session_id: "sess".into(),
+            name: "test".into(),
+            path: path_str.into(),
+            tables: vec![Table {
+                name: "many".into(),
+                path: path_str.into(),
+                version: dataset.version().version,
+                rows: Some(n),
+                fields,
+            }],
+            mapping: None,
+            workspace: Default::default(),
+            diagnostic: None,
+            project: None,
+            published_tables: None,
+            sample_scope: None,
+        };
+        let space = open(&source, "many", "embedding", 64).await.unwrap();
+        let res = space
             .find(&[RowCondition {
                 field: "tag".into(),
                 operator: RowOperator::Equals,
-                value: "even".into(),
+                value: "all".into(),
             }])
             .await
             .unwrap();
-        assert_eq!(broad["total"], 6);
-        assert_eq!(broad["drawnMatches"], 6);
-        assert!(!broad["drawnBits"].as_str().unwrap().is_empty());
+        assert_eq!(res["total"], n);
+        assert_eq!(res["shown"], FIND_MAX);
+        assert_eq!(res["drawnMatches"], n);
+
+        // Verify base64 bitset encodes all 600 bits accurately across byte boundaries.
+        let expected_bytes = vec![0xFFu8; n / 8]; // 600 is exactly 75 * 8
+        assert_eq!(
+            res["drawnBits"].as_str().unwrap(),
+            encode_base64(&expected_bytes)
+        );
+
+        // Suggest stops early and sets more = true when > SUGGEST_MAX match.
+        let s = space.suggest("name", "item_").await.unwrap();
+        assert_eq!(s["suggestions"].as_array().unwrap().len(), SUGGEST_MAX);
+        assert_eq!(s["more"], true);
     }
 }

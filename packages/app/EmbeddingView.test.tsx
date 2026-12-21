@@ -432,16 +432,121 @@ it("handles Show in embeddings focusRequest for an unloaded match and clears hig
   expect(nearestCall?.body?.row).toBe(42);
   expect(nearestCall?.body?.i).toBeUndefined();
   expect(container.querySelector("h2")?.textContent).toBe("Niels Bohr");
-  expect(
-    container.querySelector(".embedding-find-trigger")?.textContent,
-  ).toContain("1 match");
+  expect(container.querySelector(".embedding-search-count")?.textContent).toBe(
+    "1 match",
+  );
 
   // Pressing Escape removes the find highlight without clearing the selection.
   await act(async () => {
     document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" }));
   });
-  expect(container.querySelector(".embedding-find-trigger")?.textContent).toBe(
-    "Find points",
-  );
+  expect(container.querySelector(".embedding-search-count")).toBeNull();
   expect(container.querySelector("h2")?.textContent).toBe("Niels Bohr");
+  expect(
+    container.querySelectorAll(".embedding-find-chips button").length,
+  ).toBe(0);
+});
+
+it("shows persistent Search box, Enter hint with zero suggestions, and clears stale results on edit", async () => {
+  const summaryWithText = {
+    ...summary,
+    colourable: ["id", "name", "tag"],
+    textColumns: ["name", "tag"],
+    searchColumn: "name",
+    keyColumn: "id",
+  };
+  const rpc = async <T,>(op: string) => {
+    if (op === "embedding-open") return summaryWithText as T;
+    if (op === "embedding-suggest") {
+      return { column: "name", suggestions: [], more: false } as T;
+    }
+    if (op === "embedding-find") {
+      return {
+        total: 1,
+        shown: 1,
+        drawnMatches: 1,
+        drawnBits: "AQ==",
+        matches: [
+          {
+            i: 0,
+            row: 0,
+            name: "Ada",
+            id: JSON.stringify(["people", "Person", 1]),
+            rank: null,
+            x: 1,
+            y: 0,
+            z: 0,
+            loaded: true,
+            values: ["Ada"],
+          },
+        ],
+        unloadedCapped: false,
+        unindexed: [],
+      } as T;
+    }
+    if (op === "embedding-nearest") return row(0, "Ada") as T;
+    return undefined as T;
+  };
+
+  await act(async () => {
+    root.render(
+      <EmbeddingView
+        source={source}
+        theme="dark"
+        rpc={rpc}
+        onProperties={() => {}}
+        onShowInGraph={() => {}}
+      />,
+    );
+  });
+  await act(async () => {
+    await new Promise((r) => setTimeout(r, 10));
+  });
+
+  const input = container.querySelector<HTMLInputElement>(
+    'input[placeholder="Search"]',
+  )!;
+  expect(input).not.toBeNull();
+  expect(container.textContent).not.toContain("Find points");
+
+  // Type a term with zero loaded suggestions: Enter hint still appears.
+  await act(async () => {
+    input.focus();
+    const setter = Object.getOwnPropertyDescriptor(
+      HTMLInputElement.prototype,
+      "value",
+    )!.set!;
+    setter.call(input, "unloaded");
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  expect(container.querySelectorAll('input[type="search"]').length).toBe(1);
+  expect(container.textContent).toContain("Press Enter to search all rows");
+
+  await act(async () => {
+    await new Promise((r) => setTimeout(r, 180));
+  });
+  expect(container.textContent).toContain("No matches among loaded rows.");
+
+  // Press Enter to search the whole table.
+  await act(async () => {
+    input.dispatchEvent(
+      new KeyboardEvent("keydown", { key: "Enter", bubbles: true }),
+    );
+    await new Promise((r) => setTimeout(r, 20));
+  });
+  expect(container.querySelector(".embedding-search-count")?.textContent).toBe(
+    "1 match",
+  );
+
+  // Changing search text invalidates the old result immediately.
+  await act(async () => {
+    const setter = Object.getOwnPropertyDescriptor(
+      HTMLInputElement.prototype,
+      "value",
+    )!.set!;
+    setter.call(input, "different");
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  expect(container.querySelector(".embedding-search-count")).toBeNull();
+  expect(container.querySelector(".embedding-match-list")).toBeNull();
 });

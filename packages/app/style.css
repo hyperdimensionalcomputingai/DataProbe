@@ -3434,14 +3434,55 @@ button.primary,
 .embedding-find {
   position: relative;
 }
+.embedding-search-wrap {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+.embedding-search-box {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+}
+.embedding-search-icon {
+  position: absolute;
+  left: 10px;
+  color: var(--muted);
+  font-size: 12px;
+  pointer-events: none;
+}
+.embedding-search-input {
+  width: clamp(180px, 22vw, 280px);
+  padding-left: 30px;
+  padding-right: 26px;
+}
+.embedding-search-clear {
+  position: absolute;
+  right: 4px;
+  border: none;
+  background: transparent;
+  color: var(--muted);
+  padding: 2px 5px;
+  line-height: 1;
+  cursor: pointer;
+}
+.embedding-search-clear:hover {
+  color: var(--text);
+  background: transparent;
+}
+.embedding-search-count {
+  white-space: nowrap;
+}
 .embedding-find-trigger[aria-expanded="true"] {
   border-color: var(--accent);
   color: var(--accent);
 }
-.embedding-find-head {
-  display: flex;
-  justify-content: space-between;
-  align-items: center;
+.embedding-find-hint {
+  margin: 0;
+}
+.embedding-suggestion-active {
+  background: var(--selected-bg);
+  color: var(--accent);
 }
 .embedding-find-panel {
   position: absolute;

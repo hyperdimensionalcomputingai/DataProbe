@@ -1503,19 +1503,26 @@ const EmbeddingPlot3D = forwardRef<EmbeddingPlot3DHandle, Props>(
       sceneApiRef.current?.syncTheme();
     }, [theme, accent]);
 
-    // Update highlight states & smoothly frame newly selected points (and pause auto-orbit on selection).
+    // Update highlight states & smoothly frame newly selected points once they exist in `nodes`.
     const prevSelectedRef = useRef<number | undefined>(undefined);
     useEffect(() => {
       sceneApiRef.current?.syncVisualState();
-      if (selected !== undefined && selected !== prevSelectedRef.current) {
+      if (selected === undefined) {
+        prevSelectedRef.current = undefined;
+        return;
+      }
+      if (
+        selected !== prevSelectedRef.current &&
+        nodes.some((n) => n.id === selected)
+      ) {
         if (rotatingRef.current) {
           rotatingRef.current = false;
           setRotating(false);
         }
         sceneApiRef.current?.focusNode(selected);
+        prevSelectedRef.current = selected;
       }
-      prevSelectedRef.current = selected;
-    }, [selected, near, matches]);
+    }, [selected, near, matches, nodes]);
 
     useEffect(() => {
       sceneApiRef.current?.syncSpokes(true);

@@ -184,6 +184,7 @@ export function EmbeddingView({
   const [rowError, setRowError] = useState<ShownError>();
   const [findResult, setFindResult] = useState<FindResult>();
   const [findOf, setFindOf] = useState<Summary>();
+  const [clearNonce, setClearNonce] = useState(0);
   const [pendingFocus, setPendingFocus] = useState<number>();
   const box = useRef<HTMLDivElement>(null);
   const view = useRef<any>(null);
@@ -269,10 +270,11 @@ export function EmbeddingView({
   };
 
   // Shared selection + focus handler used by suggestions, result list clicks, and single matches.
+  // In 3D, EmbeddingPlot3D focuses once the node enters `nodes` (no duplicate animation).
   const pickAndFocus = (id: number) => {
     setSelected(id);
     setMenu(undefined);
-    setPendingFocus(id);
+    if (mode === "2d") setPendingFocus(id);
   };
 
   // Switch embedding column when asked by "Show in embeddings".
@@ -286,13 +288,14 @@ export function EmbeddingView({
     if (idx >= 0 && idx !== choice) setChoice(idx);
   }, [focusRequest, columns, choice]);
 
-  // Escape clears active find highlights without disturbing the current selection.
+  // Escape clears active find highlights and conditions without disturbing the current selection.
   useEffect(() => {
     if (!activeFind) return;
     const onKey = (e: KeyboardEvent) => {
       if (e.key === "Escape" && !e.defaultPrevented && menu === undefined) {
         setFindResult(undefined);
         setFindOf(undefined);
+        setClearNonce((n) => n + 1);
       }
     };
     document.addEventListener("keydown", onKey);
@@ -374,64 +377,97 @@ export function EmbeddingView({
     [row, selected],
   );
   const palette = groupPalette[theme];
-  const graph = useMemo(() => {
-    if (!data) return { nodes: [], links: [] };
+  // Stable base plot geometry: rebuilt only when data or colour groups change, never on search updates.
+  const baseScale = useMemo(() => {
+    if (!data) return 1;
     const p = data.points;
     const far = [p.x, p.y, p.z]
       .flat()
       .reduce((m, v) => Math.max(m, Math.abs(v)), 1e-9); // no spread: 75k arguments
-    const scale = EXTENT / far;
-    const node = (
-      i: number,
-      name: string,
-      x: number,
-      y: number,
-      z: number,
-      rank: number | null,
-    ) => ({
-      id: i,
-      name,
-      rank,
-      fx: x * scale,
-      fy: -y * scale,
-      fz: z * scale,
-      x: x * scale,
-      y: -y * scale,
-      z: z * scale,
-    });
+    return EXTENT / far;
+  }, [data]);
+  const makeNode = (
+    i: number,
+    name: string,
+    x: number,
+    y: number,
+    z: number,
+    rank: number | null,
+  ) => ({
+    id: i,
+    name,
+    rank,
+    fx: x * baseScale,
+    fy: -y * baseScale,
+    fz: z * baseScale,
+    x: x * baseScale,
+    y: -y * baseScale,
+    z: z * baseScale,
+  });
+  const baseGraph = useMemo(() => {
+    if (!data)
+      return {
+        nodes: [] as ReturnType<typeof makeNode>[],
+        links: [] as object[],
+      };
+    const p = data.points;
     const nodes = p.i.map((i, at) =>
-      node(i, p.name[at], p.x[at], p.y[at], p.z[at], groups?.ranks[at] ?? null),
+      makeNode(
+        i,
+        p.name[at],
+        p.x[at],
+        p.y[at],
+        p.z[at],
+        groups?.ranks[at] ?? null,
+      ),
     );
-    // The selection, its neighbours, and any matched rows are drawn even when skipped by the stride.
-    const drawn = new Set(p.i);
+    return { nodes, links: [] as object[] };
+  }, [data, groups, baseScale]);
+  const drawnBaseSet = useMemo(
+    () => new Set(data ? data.points.i : []),
+    [data],
+  );
+  const extraNodes = useMemo(() => {
+    if (!data) return [];
+    const seen = new Set(drawnBaseSet);
+    const extras: ReturnType<typeof makeNode>[] = [];
     for (const q of row ? [row.point, ...row.nearest] : []) {
       const id = pointNodeId(q);
-      if (!drawn.has(id)) {
-        drawn.add(id);
-        nodes.push(node(id, q.name, q.x, q.y, q.z, q.rank));
+      if (!seen.has(id)) {
+        seen.add(id);
+        extras.push(makeNode(id, q.name, q.x, q.y, q.z, q.rank));
       }
     }
     if (activeFind) {
       for (const m of activeFind.matches) {
         const id = pointNodeId(m);
-        if (!drawn.has(id)) {
-          drawn.add(id);
-          nodes.push(node(id, m.name, m.x, m.y, m.z, m.rank));
+        if (!seen.has(id)) {
+          seen.add(id);
+          extras.push(makeNode(id, m.name, m.x, m.y, m.z, m.rank));
         }
       }
     }
-    return { nodes, links: [] as object[] };
-  }, [data, groups, row, activeFind]);
+    return extras;
+  }, [data, drawnBaseSet, row, activeFind, baseScale]);
+  const graph = useMemo(
+    () =>
+      extraNodes.length === 0
+        ? baseGraph
+        : {
+            nodes: [...baseGraph.nodes, ...extraNodes],
+            links: baseGraph.links,
+          },
+    [baseGraph, extraNodes],
+  );
 
   const at = useMemo(
     () => new Map(graph.nodes.map((n) => [n.id, n])),
     [graph.nodes],
   );
-  // Focus once the target node exists in `at` (handles newly added undrawn/unloaded matches).
+  // Focus once the target node exists in `at` (2D only; 3D focuses inside EmbeddingPlot3D).
   useEffect(() => {
     if (pendingFocus === undefined) return;
     if (mode === "3d") {
-      view3d.current?.focus(pendingFocus);
       setPendingFocus(undefined);
       return;
     }
@@ -455,22 +491,29 @@ export function EmbeddingView({
     };
   }, [graph.nodes]);
 
+  const to3dNode = (n: ReturnType<typeof makeNode>): Plot3DNode => ({
+    id: n.id,
+    name: n.name,
+    x: n.x,
+    // 2D canvas flips Y downward; Three.js Y points up so positive PCA-2 stays on top in both views.
+    y: -n.y,
+    z: n.z,
+    color: !activeColourBy
+      ? palette[0]
+      : n.rank != null
+        ? palette[n.rank % palette.length]
+        : tokens.muted,
+  });
+  const baseNodes3d = useMemo<Plot3DNode[]>(
+    () => baseGraph.nodes.map(to3dNode),
+    [baseGraph.nodes, activeColourBy, palette, tokens.muted],
+  );
   const nodes3d = useMemo<Plot3DNode[]>(
     () =>
-      graph.nodes.map((n) => ({
-        id: n.id,
-        name: n.name,
-        x: n.x,
-        // 2D canvas flips Y downward; Three.js Y points up so positive PCA-2 stays on top in both views.
-        y: -n.y,
-        z: n.z,
-        color: !activeColourBy
-          ? palette[0]
-          : n.rank != null
-            ? palette[n.rank % palette.length]
-            : tokens.muted,
-      })),
-    [graph.nodes, activeColourBy, palette, tokens.muted],
+      extraNodes.length === 0
+        ? baseNodes3d
+        : [...baseNodes3d, ...extraNodes.map(to3dNode)],
+    [baseNodes3d, extraNodes, activeColourBy, palette, tokens.muted],
   );
 
   // Keep the ring on its point while the view pans, zooms or turns.
@@ -728,6 +771,7 @@ export function EmbeddingView({
               defaultSearchColumn={defaultSearchColumn}
               activeFind={activeFind}
               selectedId={selected}
+              clearNonce={clearNonce}
               rpc={rpc}
               onResults={(res, autoSelectId) => {
                 setFindResult(res);
