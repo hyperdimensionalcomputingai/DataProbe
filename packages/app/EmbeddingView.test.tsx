@@ -20,11 +20,13 @@ vi.mock("react-force-graph-2d", () => ({
     ref,
     graphData,
     onNodeClick,
+    onNodeHover,
   }: {
     onBackgroundClick: () => void;
     onEngineStop: () => void;
     ref: Ref<unknown>;
     graphData: { nodes: { id: number; name: string }[] };
+    onNodeHover: (n: { id: number } | null) => void;
     onNodeClick: (n: { id: number }) => void;
   }) => {
     canvas.background = onBackgroundClick;
@@ -36,7 +38,12 @@ vi.mock("react-force-graph-2d", () => ({
       zoom: () => 1,
     }));
     return graphData.nodes.map((n) => (
-      <button key={n.id} onClick={() => onNodeClick(n)}>
+      <button
+        key={n.id}
+        onPointerMove={() => onNodeHover(n)}
+        onPointerLeave={() => onNodeHover(null)}
+        onClick={() => onNodeClick(n)}
+      >
         point {n.name}
       </button>
     ));
@@ -190,6 +197,55 @@ it("acts only on the clicked point's record while it loads", async () => {
     id: JSON.stringify(["people", "Person", 2]),
     key: 2,
   });
+});
+
+it("opens a hover action for the right row without selecting it and closes on the first move outside", async () => {
+  const rpc = vi.fn(async (op: string) =>
+    op === "embedding-open" ? summary : row(0, "Ada"),
+  );
+  const onShowInGraph = vi.fn();
+  await act(async () =>
+    root.render(
+      <EmbeddingView
+        source={source}
+        theme="dark"
+        rpc={rpc as never}
+        onProperties={() => {}}
+        onShowInGraph={onShowInGraph}
+      />,
+    ),
+  );
+  vi.useFakeTimers();
+  try {
+    const point = [...container.querySelectorAll("button")].find(
+      (b) => b.textContent === "point Ada",
+    )!;
+    const move = (x: number) =>
+      point.dispatchEvent(
+        new MouseEvent("pointermove", { bubbles: true, clientX: x }),
+      );
+    await act(async () => {
+      move(0);
+      vi.advanceTimersByTime(300);
+      move(1);
+      vi.advanceTimersByTime(201);
+    });
+    expect(
+      container.querySelector('[role="menu"]')?.getAttribute("aria-label"),
+    ).toBe("Ada");
+    expect(container.querySelector("h2")?.textContent).not.toBe("Ada");
+    expect(
+      container
+        .querySelector('[role="menuitem"]')
+        ?.getAttribute("aria-disabled"),
+    ).toBe("false");
+    await act(async () => {
+      move(140);
+    });
+    expect(container.querySelector('[role="menu"]')).toBeNull();
+  } finally {
+    vi.useRealTimers();
+  }
 });
 
 it("keeps a locked Colour by column across embedding switches and skips missing columns", async () => {

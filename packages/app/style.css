@@ -2598,6 +2598,13 @@ th .column-filter {
     fill 150ms ease,
     fill-opacity 150ms ease;
 }
+.node-actions[data-hover] text {
+  paint-order: stroke;
+  stroke: var(--panel);
+  stroke-width: 3px;
+  stroke-linejoin: round;
+  fill-opacity: 1;
+}
 .node-actions g:hover text,
 .node-actions g:focus-visible text {
   fill: var(--accent);

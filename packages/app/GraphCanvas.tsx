@@ -39,6 +39,7 @@ import {
 } from "./map";
 import type { Layout } from "./layouts";
 import { FontAwesomeIcon } from "@fortawesome/react-fontawesome";
+import { useHoverDial } from "./useHoverDial";
 import { NodeActions, type CanvasAction } from "./NodeActions";
 import {
   groupedGraph,
@@ -99,8 +100,8 @@ function GestureList() {
   return (
     <ul className="gesture-list">
       <li>
-        <kbd>Right-click</kbd> a node for actions: expand, pin, hide, saved
-        queries
+        Hover or <kbd>Right-click</kbd> a node for actions: expand, pin, hide,
+        saved queries
       </li>
       <li>
         Drag or <kbd>Right-drag</kbd> empty canvas to pan
@@ -306,6 +307,7 @@ export function GraphCanvas({
   });
   const [menu, setMenu] = useState<{
       node?: Node;
+      fromHover?: boolean;
       x: number;
       y: number;
     } | null>(null),
@@ -1023,7 +1025,7 @@ export function GraphCanvas({
   useEffect(() => {
     let first = 0,
       second = 0;
-    if (menu) {
+    if (menu && !menu.fromHover) {
       api.current?.resumeAnimation();
       first = requestAnimationFrame(() => {
         const node =
@@ -1038,10 +1040,50 @@ export function GraphCanvas({
       api.current?.resumeAnimation();
     };
   }, [menu, data, size.width, size.height]);
+  const dial = useHoverDial<Node>(!schema && !menu && !selectionMode, (hit) => {
+    const node = data.nodes.find((n) => n.id === hit.id);
+    if (!node || boxDrag.current || holding.current) return;
+    const { x, y } = marker(node);
+    const { k, x: cx, y: cy } = view.current;
+    // onZoom reports the graph coordinates at the canvas centre.
+    const point = {
+      x: (x - cx) * k + size.width / 2,
+      y: (y - cy) * k + size.height / 2,
+    };
+    // Hover must not move the camera or replace a selection.
+    const clamp = (v: number, span: number) =>
+      Math.max(Math.min(112, span / 2), Math.min(v, span - 112));
+    setMenu({
+      node,
+      fromHover: true,
+      x: clamp(point.x, size.width),
+      y: clamp(point.y, size.height),
+    });
+  });
   // Always attached and reading the drag ref, so Escape works before a re-render.
   useEffect(() => {
     const key = (event: KeyboardEvent) => {
-      if (event.key !== "Escape") return;
+      if (event.key !== "Escape" || event.defaultPrevented) return;
+      dial.stop();
+      // The ring consumes the first Escape. Keep drawing cancellation separate.
+      if (menu) return;
+      if (
+        !boxDrag.current &&
+        !selectionMode &&
+        !schema &&
+        (selected || selectedIds.length)
+      ) {
+        if (
+          event.target instanceof Element &&
+          event.target.closest(
+            "input, textarea, select, [contenteditable], dialog, [role=dialog]",
+          )
+        )
+          return;
+        lastClick.current = { id: "", time: 0 };
+        onMultiSelect?.([]);
+        onContextSelect?.(null);
+      }
       setSelectionMode(null);
       if (!boxDrag.current) return;
       // The release still arrives; it ends the cancelled drawing without selecting or clicking.
@@ -1051,7 +1093,15 @@ export function GraphCanvas({
     };
     document.addEventListener("keydown", key);
     return () => document.removeEventListener("keydown", key);
-  }, []);
+  }, [
+    menu,
+    schema,
+    selected,
+    selectedIds,
+    selectionMode,
+    onMultiSelect,
+    onContextSelect,
+  ]);
   function persistPins() {
     const pins = { ...positions.current[positionScope] };
     emittedPins.current = { scope: positionScope, pins };
@@ -1369,8 +1419,18 @@ export function GraphCanvas({
       ref={container}
       onContextMenu={(e) => e.preventDefault()}
       onPointerDown={(e) => panOnRightDrag(e, api.current)}
-      onPointerDownCapture={startBox}
-      onPointerMoveCapture={moveBox}
+      {...dial.events}
+      onPointerDownCapture={(e) => {
+        // A box gesture may never emit a canvas click. Its suppression
+        // must not swallow the first click of the next gesture.
+        suppressClick.current = false;
+        dial.stop();
+        startBox(e);
+      }}
+      onPointerMoveCapture={(e) => {
+        dial.events.onPointerMoveCapture(e);
+        moveBox(e);
+      }}
       onPointerUpCapture={endBox}
       data-drawing={selectionMode || undefined}
       onPointerCancel={() => {
@@ -1421,6 +1481,7 @@ export function GraphCanvas({
             )
           }
           nodeVal={(n) => nodeRadius(n) ** 2}
+          onNodeHover={dial.hover}
           onNodeRightClick={openMenu}
           onBackgroundRightClick={(event) => openMenu(undefined, event)}
           onBackgroundClick={clearStage}
@@ -1582,6 +1643,7 @@ export function GraphCanvas({
             }
           }}
           onNodeDrag={(node) => {
+            dial.stop();
             dragged.current = true;
             holding.current = true;
             if (node.group?.expanded) positionGroupMembers(data.nodes);
@@ -1986,8 +2048,9 @@ export function GraphCanvas({
       )}
       {menu && (
         <NodeActions
-          x={menu.node ? size.width / 2 : menu.x}
-          y={menu.node ? size.height / 2 : menu.y}
+          fromHover={menu.fromHover ? dial.pointer() : undefined}
+          x={menu.node && !menu.fromHover ? size.width / 2 : menu.x}
+          y={menu.node && !menu.fromHover ? size.height / 2 : menu.y}
           title={
             selectionRing
               ? `Selection of ${selectedNodes.length}`

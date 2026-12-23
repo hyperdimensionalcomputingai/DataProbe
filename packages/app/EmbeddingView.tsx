@@ -36,6 +36,7 @@ import {
 import type { Entity, Source } from "./types";
 import { escapeText } from "./local-work";
 import { panOnRightDrag } from "./graph-interactions";
+import { useHoverDial } from "./useHoverDial";
 import { NodeActions } from "./NodeActions";
 
 const EmbeddingPlot3D = lazy(() => import("./EmbeddingPlot3D")); // three.js is large; load it only for 3D
@@ -191,8 +192,46 @@ export function EmbeddingView({
   const [groups, setGroups] = useState<Groups>();
   const [k, setK] = useState(10);
   const [selected, setSelected] = useState<number>();
-  /** The point whose action ring is open; it closes when the selection moves on. */
-  const [menu, setMenu] = useState<number>();
+  const [clicked, setClicked] = useState<number>();
+  const [preview, setPreview] = useState<number>();
+  const [previewFailed, setPreviewFailed] = useState(false);
+  const [previewRow, setPreviewRow] = useState<Row>();
+  const menu = preview ?? (clicked === selected ? clicked : undefined);
+  const dial = useHoverDial<number>(!!data && menu === undefined, setPreview);
+  const dismissDial = () => {
+    setPreview(undefined);
+    setClicked(undefined);
+  };
+  useEffect(() => {
+    dial.stop();
+    dial.hover(null);
+    dismissDial();
+  }, [data, mode]);
+
+  // Previewing a point must not move the camera or change the inspector.
+  useEffect(() => {
+    setPreviewRow(undefined);
+    setPreviewFailed(false);
+    if (preview === undefined || preview === selected || !data) return;
+    let current = true;
+    const key = preview >= 0 ? { i: preview } : { row: -preview - 1 };
+    rpc<Row>("embedding-nearest", {
+      table: data.table,
+      column: data.column,
+      ...key,
+      k: 1,
+    }).then(
+      (r) => {
+        if (current) setPreviewRow(r);
+      },
+      () => {
+        if (current) setPreviewFailed(true);
+      },
+    );
+    return () => {
+      current = false;
+    };
+  }, [preview, selected, data]);
   const menuAnchor = useRef<HTMLDivElement>(null);
   const [row, setRow] = useState<Row>();
   /** The opened space the row was read from, so a row can't outlive its space. */
@@ -290,7 +329,7 @@ export function EmbeddingView({
   // In 3D, EmbeddingPlot3D focuses once the node enters `nodes` (no duplicate animation).
   const pickAndFocus = (id: number) => {
     setSelected(id);
-    setMenu(undefined);
+    setClicked(undefined);
     if (mode === "2d") setPendingFocus(id);
   };
 
@@ -557,7 +596,7 @@ export function EmbeddingView({
 
   // Keep the ring on its point while the view pans, zooms or turns.
   useLayoutEffect(() => {
-    if (menu === undefined || menu !== selected) return;
+    if (menu === undefined) return;
     let frame = 0;
     let lastLeft = Number.NaN;
     let lastTop = Number.NaN;
@@ -662,7 +701,8 @@ export function EmbeddingView({
   };
   const pick = (id: number | undefined) => {
     setSelected(id);
-    setMenu(id);
+    setPreview(undefined);
+    setClicked(id);
   };
   const fit = () =>
     mode === "3d" ? view3d.current?.fit() : view.current?.zoomToFit(400, 36);
@@ -711,10 +751,14 @@ export function EmbeddingView({
     ? (data.explained.reduce((a, b) => a + b, 0) * 100).toFixed(1)
     : "";
   const selectedEntity = row && entity(row.point);
-  const menuOpen = menu !== undefined && menu === selected && !!data;
+  const menuOpen = menu !== undefined && !!data;
   // The last row stays shown while the next one loads; the ring acts only on its own point's record.
   const menuRow =
-    row && rowOf === data && pointNodeId(row.point) === menu ? row : undefined;
+    previewRow && pointNodeId(previewRow.point) === menu
+      ? previewRow
+      : row && rowOf === data && pointNodeId(row.point) === menu
+        ? row
+        : undefined;
   const menuEntity = menuRow && entity(menuRow.point);
   const textColumns = data?.textColumns ?? [];
   const defaultSearchColumn =
@@ -889,6 +933,7 @@ export function EmbeddingView({
         )}
         <div
           ref={box}
+          {...dial.events}
           className="embedding-canvas"
           role="img"
           aria-label={`${chosen.table}.${chosen.column}: ${data?.points.i.length ?? 0} points on their first three principal components`}
@@ -919,6 +964,7 @@ export function EmbeddingView({
                   backgroundColor="rgba(0, 0, 0, 0)"
                   onNodeHover={(n: { id?: string | number } | null) => {
                     hovered2d.current = n ? (n.id as number) : null;
+                    dial.hover(hovered2d.current);
                   }}
                   onRenderFramePre={(ctx, scale) => {
                     // Subtle polar dotted reference rings around the PCA origin, echoing the 3D floor.
@@ -1299,6 +1345,8 @@ export function EmbeddingView({
                   near={near}
                   matches={matchSet}
                   spokes={spokes}
+                  onHover={dial.hover}
+                  holdOrbit={() => dial.pending() || preview !== undefined}
                   onSelect={pick}
                 />
               </Suspense>
@@ -1338,6 +1386,7 @@ export function EmbeddingView({
             <NodeActions
               x={0}
               y={0}
+              fromHover={preview !== undefined ? dial.pointer() : undefined}
               title={graph.nodes.find((n) => n.id === menu)?.name ?? "Point"}
               actions={[
                 {
@@ -1345,18 +1394,20 @@ export function EmbeddingView({
                   label: "Explore graph",
                   symbol: "◎",
                   disabled: !menuEntity,
-                  hint: !menuRow
-                    ? "Reading the record"
-                    : !menuEntity
-                      ? "This table isn't a node type in the graph"
-                      : undefined,
+                  hint: previewFailed
+                    ? "Could not read this record"
+                    : !menuRow
+                      ? "Reading the record"
+                      : !menuEntity
+                        ? "This table isn't a node type in the graph"
+                        : undefined,
                   run: () => {
                     if (menuEntity) onShowInGraph(menuEntity);
-                    setMenu(undefined);
+                    dismissDial();
                   },
                 },
               ]}
-              onClose={() => setMenu(undefined)}
+              onClose={dismissDial}
               closeOnLeave
             />
           </div>
@@ -1365,8 +1416,8 @@ export function EmbeddingView({
           {mode === "2d"
             ? "Drag or right-drag to pan, scroll to zoom; names appear as you zoom in. "
             : "Drag to orbit, right-drag to pan, scroll to zoom; zoom in while paused for names. "}
-          Hover a point for its name; click it for its nearest neighbours and to
-          explore it in the graph; click the background to clear.
+          Hover a point for graph actions, click for nearest neighbours, or
+          click the background to clear.
         </p>
       </div>
       <aside className="embedding-inspector" aria-label="Selected row">

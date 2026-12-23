@@ -51,6 +51,8 @@ interface Props {
   matches?: Set<number>;
   /** The selection's neighbours, closest first, each joined to it by a spoke. */
   spokes: number[];
+  onHover: (id: number | null) => void;
+  holdOrbit: () => boolean;
   onSelect: (id: number | undefined) => void;
 }
 
@@ -442,6 +444,8 @@ const EmbeddingPlot3D = forwardRef<EmbeddingPlot3DHandle, Props>(
       matches,
       spokes,
       onSelect,
+      onHover,
+      holdOrbit,
     },
     ref,
   ) {
@@ -467,6 +471,10 @@ const EmbeddingPlot3D = forwardRef<EmbeddingPlot3DHandle, Props>(
     matchesRef.current = matches;
     const spokesRef = useRef(spokes);
     spokesRef.current = spokes;
+    const holdOrbitRef = useRef(holdOrbit);
+    holdOrbitRef.current = holdOrbit;
+    const onHoverRef = useRef(onHover);
+    onHoverRef.current = onHover;
     const onSelectRef = useRef(onSelect);
     onSelectRef.current = onSelect;
     const rotatingRef = useRef(rotating);
@@ -1136,6 +1144,7 @@ const EmbeddingPlot3D = forwardRef<EmbeddingPlot3DHandle, Props>(
       let lastPointer: { x: number; y: number } | null = null;
 
       const handlePointerDown = (e: PointerEvent) => {
+        lastPointer = null;
         downX = e.clientX;
         downY = e.clientY;
       };
@@ -1158,6 +1167,7 @@ const EmbeddingPlot3D = forwardRef<EmbeddingPlot3DHandle, Props>(
         const hit = pickAt(lastPointer.x, lastPointer.y);
         const nextIdx = hit ? hit.index : -1;
         if (nextIdx !== hoveredIdxRef.current) {
+          onHoverRef.current(hit ? nodesRef.current[hit.index].id : null);
           hoveredIdxRef.current = nextIdx;
           syncVisualState();
           renderer.domElement.style.cursor = nextIdx >= 0 ? "pointer" : "grab";
@@ -1193,6 +1203,7 @@ const EmbeddingPlot3D = forwardRef<EmbeddingPlot3DHandle, Props>(
       };
 
       const handlePointerLeave = () => {
+        onHoverRef.current(null);
         lastPointer = null;
         if (hoveredIdxRef.current !== -1) {
           hoveredIdxRef.current = -1;
@@ -1418,7 +1429,8 @@ const EmbeddingPlot3D = forwardRef<EmbeddingPlot3DHandle, Props>(
           if (t >= 1) cameraGoal = null;
         }
 
-        controls.autoRotate = rotatingRef.current && !cameraGoal;
+        controls.autoRotate =
+          rotatingRef.current && !cameraGoal && !holdOrbitRef.current();
         controls.update();
 
         // Update depth-of-field focal plane & atmospheric depth range around current orbit target.

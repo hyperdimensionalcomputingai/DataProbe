@@ -532,3 +532,108 @@ it("drags into a new positions map so Undo keeps the old pins", async () => {
     b: { x: 1, y: 2 },
   });
 });
+
+it("hovers without selecting, then switches with one click and clears on Escape", async () => {
+  vi.useFakeTimers();
+  try {
+    const onMultiSelect = vi.fn(),
+      onSelect = vi.fn(),
+      onContextSelect = vi.fn();
+    await act(async () =>
+      root.render(
+        <GraphCanvas
+          graph={graph}
+          source={source}
+          selected="a"
+          selectedIds={["a", "c"]}
+          theme="dark"
+          onSelect={onSelect}
+          onContextSelect={onContextSelect}
+          onMultiSelect={onMultiSelect}
+        />,
+      ),
+    );
+    const canvas = container.querySelector(".graph-canvas")!;
+    const hover = () => {
+      canvas.dispatchEvent(new MouseEvent("pointermove", { bubbles: true }));
+      drawn.props.onNodeHover(drawn.props.graphData.nodes[1]);
+    };
+    const escape = () =>
+      document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" }));
+    const menu = () => container.querySelector('[role="menu"]');
+    await act(async () => {
+      hover();
+      vi.advanceTimersByTime(499);
+    });
+    expect(menu()).toBeNull();
+    await act(async () => {
+      vi.advanceTimersByTime(2);
+    });
+    // A hover outside the multi-selection must offer only single-node actions.
+    expect(menu()?.querySelector('[aria-label="Pin"]')).not.toBeNull();
+    expect(menu()?.querySelector('[aria-label="Hide"]')).not.toBeNull();
+    expect(onMultiSelect).not.toHaveBeenCalled();
+    await act(async () => {
+      escape();
+    });
+    expect(menu()).toBeNull();
+    expect(onContextSelect).not.toHaveBeenCalled();
+    await act(async () => {
+      drawn.props.onNodeClick(
+        drawn.props.graphData.nodes[1],
+        new MouseEvent("click"),
+      );
+    });
+    expect(onMultiSelect).toHaveBeenLastCalledWith(["b"]);
+    expect(onSelect).toHaveBeenCalledWith(expect.objectContaining({ id: "b" }));
+
+    const dialog = document.createElement("dialog");
+    const close = document.createElement("button");
+    dialog.append(close);
+    container.append(dialog);
+    dialog.open = true;
+    await act(async () => {
+      close.focus();
+      close.dispatchEvent(
+        new KeyboardEvent("keydown", { key: "Escape", bubbles: true }),
+      );
+    });
+    expect(onMultiSelect).toHaveBeenLastCalledWith(["b"]);
+    expect(onContextSelect).not.toHaveBeenCalled();
+    dialog.remove();
+
+    await act(async () => {
+      escape();
+    });
+    expect(onMultiSelect).toHaveBeenLastCalledWith([]);
+    expect(onContextSelect).toHaveBeenLastCalledWith(null);
+    for (const event of [
+      "wheel",
+      "pointerdown",
+      "pointerout",
+      "pointercancel",
+    ]) {
+      await act(async () => {
+        hover();
+        canvas.dispatchEvent(new MouseEvent(event, { bubbles: true }));
+        vi.advanceTimersByTime(550);
+      });
+      expect(menu()).toBeNull();
+    }
+    await act(async () => {
+      hover();
+      canvas.dispatchEvent(new MouseEvent("pointerout", { bubbles: true }));
+      vi.advanceTimersByTime(550);
+    });
+    expect(menu()).toBeNull();
+    await act(async () => {
+      // No second onNodeHover when re-entering over the same hit.
+      canvas.dispatchEvent(new MouseEvent("pointermove", { bubbles: true }));
+      expect(vi.getTimerCount()).toBeGreaterThan(0);
+      vi.advanceTimersByTime(501);
+    });
+    expect(menu()).not.toBeNull();
+  } finally {
+    vi.useRealTimers();
+  }
+});

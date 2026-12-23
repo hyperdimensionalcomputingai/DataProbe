@@ -1779,6 +1779,7 @@ export function ProbeApp({ provider }: { provider: Provider }) {
       // Land on the record and its first-degree neighbours; Show all brings back the rest.
       await expandNode(full, "neighbourhood");
       if (ticket === generation.current) {
+        setSelectedIds([full.id]);
         setSelection({ kind: "entity", entity: full });
         setInspector(true);
         setView("graph");
