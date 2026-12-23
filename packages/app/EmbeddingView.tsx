@@ -30,7 +30,6 @@ import {
 import {
   EmbeddingFind,
   pointNodeId,
-  type EmbeddingFocusRequest,
   type FindPoint,
   type FindResult,
 } from "./EmbeddingFind";
@@ -67,7 +66,12 @@ type Summary = {
   keyColumn?: string | null;
   points: PointData;
 };
-export type { EmbeddingFocusRequest };
+export interface EmbeddingFocusRequest {
+  table: string;
+  name: string;
+  label: string;
+  condition: { field: string; operator: "equals"; value: string };
+}
 type Point = FindPoint;
 type Row = {
   point: Point;
@@ -162,7 +166,19 @@ export function EmbeddingView({
   onFocusRequestHandled?: () => void;
 }) {
   const columns = useMemo(() => embeddingColumns(source), [source]);
-  const [choice, setChoice] = useState(0);
+  // Graph jumps mount this view. Keep the target until Done, independently of Find.
+  const [jump, setJump] = useState(focusRequest);
+  const [jumpStatus, setJumpStatus] = useState("");
+  const [jumpError, setJumpError] = useState<ShownError>();
+  const [choice, setChoice] = useState(() =>
+    Math.max(
+      0,
+      columns.findIndex((c) => c.table === focusRequest?.table),
+    ),
+  );
+  useEffect(() => {
+    if (focusRequest) onFocusRequestHandled?.();
+  }, [focusRequest]);
   const chosen = columns[choice] ?? columns[0];
   const [data, setData] = useState<Summary>();
   const [error, setError] = useState<ShownError>();
@@ -205,9 +221,10 @@ export function EmbeddingView({
     if (!chosen) return;
     const requestId = crypto.randomUUID();
     let current = true;
+    setPendingFocus(undefined);
     setData(undefined);
     setGroups(undefined);
-    setSelected(undefined);
+    pick(undefined);
     setError(undefined);
     setFindResult(undefined);
     setFindOf(undefined);
@@ -277,22 +294,57 @@ export function EmbeddingView({
     if (mode === "2d") setPendingFocus(id);
   };
 
-  // Switch embedding column when asked by "Show in embeddings".
+  // A point index is local to its projection. Resolve the graph key again
+  // only after the matching column has opened.
   useEffect(() => {
-    if (!focusRequest) return;
-    const idx = columns.findIndex(
-      (c) =>
-        c.table === focusRequest.table &&
-        (!focusRequest.column || c.column === focusRequest.column),
+    setJumpStatus("");
+    setJumpError(undefined);
+    if (
+      !jump ||
+      !data ||
+      data.table !== jump.table ||
+      data.column !== chosen.column
+    )
+      return;
+    let current = true;
+    const requestId = crypto.randomUUID();
+    setJumpStatus("Locating node…");
+    rpc<FindResult>("embedding-find", {
+      table: data.table,
+      column: data.column,
+      conditions: [jump.condition],
+      requestId,
+    }).then(
+      (result) => {
+        if (!current) return;
+        const point = result.matches[0];
+        if (!point) {
+          setJumpStatus(
+            `${jump.name} has no complete vector in ${data.column}.`,
+          );
+          return;
+        }
+        setJumpStatus("");
+        pickAndFocus(pointNodeId(point));
+      },
+      (e) => {
+        if (!current) return;
+        setJumpStatus("");
+        setJumpError(shownError(e));
+      },
     );
-    if (idx >= 0 && idx !== choice) setChoice(idx);
-  }, [focusRequest, columns, choice]);
+    return () => {
+      current = false;
+      void rpc("cancel", { requestId }).catch(() => {});
+    };
+  }, [jump, data, chosen?.column]);
 
   // Escape clears active find highlights and conditions without disturbing the current selection.
   useEffect(() => {
-    if (!activeFind) return;
+    if (!activeFind && !jump) return;
     const onKey = (e: KeyboardEvent) => {
       if (e.key === "Escape" && !e.defaultPrevented && menu === undefined) {
+        if (jump) setJump(undefined);
         setFindResult(undefined);
         setFindOf(undefined);
         setClearNonce((n) => n + 1);
@@ -300,7 +352,7 @@ export function EmbeddingView({
     };
     document.addEventListener("keydown", onKey);
     return () => document.removeEventListener("keydown", onKey);
-  }, [activeFind, menu]);
+  }, [activeFind, menu, jump]);
 
   useEffect(() => {
     if (selected === undefined || !data) return setRow(undefined);
@@ -635,10 +687,13 @@ export function EmbeddingView({
     onEngineStop: () => {
       if (hasFittedRef.current === data) return;
       hasFittedRef.current = data ?? null;
-      requestAnimationFrame(fit);
+      if (selected !== undefined) return;
+      // A queued fit can run after the graph lookup and undo its focus.
+      if (jump) view.current?.zoomToFit(0, 36);
+      else requestAnimationFrame(fit);
     },
     onNodeClick: (n: { id?: string | number }) => pick(n.id as number),
-    onBackgroundClick: () => setSelected(undefined),
+    onBackgroundClick: () => pick(undefined),
   };
   const entity = (p: Point): Entity | null =>
     p.id && data?.label
@@ -666,26 +721,53 @@ export function EmbeddingView({
     data?.searchColumn && textColumns.includes(data.searchColumn)
       ? data.searchColumn
       : (textColumns[0] ?? "");
+  const available = columns
+    .map((c, index) => ({ c, index }))
+    .filter(({ c }) => !jump || c.table === jump.table);
   const hasMatches = !!matchSet && matchSet.size > 0;
 
   return (
     <div className="embeddings">
       <div className="embedding-plot">
         <div className="embedding-controls">
-          <label>
-            Column
-            <select
-              value={choice}
-              disabled={columns.length === 1}
-              onChange={(e) => setChoice(Number(e.target.value))}
-            >
-              {columns.map((c, at) => (
-                <option key={at} value={at}>
-                  {c.table}.{c.column} · {c.dimension}-d
-                </option>
-              ))}
-            </select>
-          </label>
+          <div className={jump ? "embedding-jump" : undefined}>
+            {jump && (
+              <div className="embedding-jump-node">
+                <strong>{jump.name}</strong>
+                <span>
+                  {jump.label} {jump.condition.value}
+                </span>
+              </div>
+            )}
+            <label>
+              {jump ? "Embedding column" : "Column"}
+              <select
+                value={choice}
+                disabled={available.length === 1}
+                onChange={(e) => setChoice(Number(e.target.value))}
+              >
+                {available.map(({ c, index }) => (
+                  <option key={index} value={index}>
+                    {jump ? c.column : `${c.table}.${c.column}`} · {c.dimension}
+                    -d
+                  </option>
+                ))}
+              </select>
+            </label>
+            {jump && (
+              <>
+                <button type="button" onClick={() => setJump(undefined)}>
+                  Done
+                </button>
+                {jumpStatus && <span role="status">{jumpStatus}</span>}
+                {jumpError && (
+                  <span role="alert">
+                    <ErrorText message={jumpError} />
+                  </span>
+                )}
+              </>
+            )}
+          </div>
           <span
             className="button-group embedding-mode"
             role="group"
@@ -697,7 +779,9 @@ export function EmbeddingView({
                 type="button"
                 aria-pressed={mode === option}
                 onClick={() => {
+                  if (option === mode) return;
                   hasFittedRef.current = null;
+                  if (option === "2d") setPendingFocus(selected);
                   setMode(option);
                 }}
               >
@@ -766,8 +850,6 @@ export function EmbeddingView({
                 if (autoSelectId !== undefined) pickAndFocus(autoSelectId);
               }}
               onPickPoint={pickAndFocus}
-              focusRequest={focusRequest}
-              onFocusRequestHandled={onFocusRequestHandled}
             />
           )}
         </div>

@@ -3379,6 +3379,35 @@ button.primary,
   align-items: center;
   gap: 10px;
 }
+.embedding-jump {
+  display: flex;
+  flex: 1 0 100%;
+  align-items: center;
+  gap: 8px 16px;
+  flex-wrap: wrap;
+  min-width: 0;
+  padding: 8px 12px;
+  background: var(--panel);
+  border-left: 3px solid var(--accent);
+  border-radius: 6px;
+  overflow-wrap: anywhere;
+}
+.embedding-jump-node {
+  display: grid;
+  gap: 2px;
+}
+.embedding-jump-node span {
+  color: var(--muted);
+  font-size: 12px;
+}
+.embedding-jump label {
+  max-width: 100%;
+  flex-wrap: wrap;
+}
+.embedding-jump select {
+  max-width: 100%;
+  border-color: var(--accent);
+}
 .embedding-colour-by {
   display: inline-flex;
   align-items: center;

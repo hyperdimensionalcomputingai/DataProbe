@@ -41,13 +41,6 @@ type Suggestion = {
   name: string;
 };
 
-export interface EmbeddingFocusRequest {
-  table: string;
-  column?: string;
-  condition: PropertyRule;
-  nonce: number;
-}
-
 export const pointNodeId = (p: Pick<FindPoint, "i" | "row">): number =>
   p.i !== null && p.i !== undefined ? p.i : -(p.row + 1);
 
@@ -68,8 +61,6 @@ export function EmbeddingFind({
   rpc,
   onResults,
   onPickPoint,
-  focusRequest,
-  onFocusRequestHandled,
 }: {
   /** Changes whenever the open table/column space is replaced. */
   spaceKey: string;
@@ -86,8 +77,6 @@ export function EmbeddingFind({
   onResults: (result: FindResult | undefined, autoSelectId?: number) => void;
   /** Shared selection + focus handler for suggestions and result clicks. */
   onPickPoint: (id: number) => void;
-  focusRequest?: EmbeddingFocusRequest;
-  onFocusRequestHandled?: () => void;
 }) {
   const [open, setOpen] = useState(false);
   const [showFilters, setShowFilters] = useState(false);
@@ -112,7 +101,6 @@ export function EmbeddingFind({
   // bumps it immediately so late responses can never touch selection, camera, or UI.
   const findIdRef = useRef<string | undefined>(undefined);
   const suggestSeqRef = useRef(0);
-  const handledNonceRef = useRef<number | undefined>(undefined);
   const prevClearNonceRef = useRef(clearNonce);
   const spaceKeyRef = useRef(spaceKey);
   spaceKeyRef.current = spaceKey;
@@ -275,20 +263,6 @@ export function EmbeddingFind({
         }
       });
   };
-
-  // Run a "Show in embeddings" focus request exactly once when its target space is open.
-  useEffect(() => {
-    if (!focusRequest || handledNonceRef.current === focusRequest.nonce) return;
-    if (target.table !== focusRequest.table) return;
-    if (focusRequest.column && target.column !== focusRequest.column) return;
-    handledNonceRef.current = focusRequest.nonce;
-    setOpen(true);
-    setShowFilters(true);
-    setSearchText("");
-    setConditions([focusRequest.condition]);
-    runFind("", searchColumn, [focusRequest.condition]);
-    onFocusRequestHandled?.();
-  }, [focusRequest, target.table, target.column]);
 
   const hasTextColumns = textColumns.length > 0;
   const trimmedQuery = searchText.trim();

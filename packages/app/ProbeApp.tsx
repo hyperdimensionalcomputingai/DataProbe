@@ -1878,12 +1878,13 @@ export function ProbeApp({ provider }: { provider: Provider }) {
     if (!nodeMap) return;
     setEmbeddingFocus({
       table: entity.table,
+      name: entityName(entity, source),
+      label: entity.label,
       condition: {
         field: nodeMap.key,
         operator: "equals",
         value: String(entity.key),
       },
-      nonce: Date.now(),
     });
     setSelection(null);
     setView("embeddings");

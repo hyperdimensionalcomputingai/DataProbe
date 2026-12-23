@@ -5,21 +5,34 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { EmbeddingView } from "./EmbeddingView";
 import type { Source } from "./types";
 
+const canvas = vi.hoisted(() => ({
+  background: () => {},
+  stop: () => {},
+  centerAt: vi.fn(),
+  zoomToFit: vi.fn(),
+}));
+vi.mock("./EmbeddingPlot3D", () => ({ default: () => null }));
 // Canvas drawing needs a browser; the stand-in lists each point as a button.
 vi.mock("react-force-graph-2d", () => ({
   default: ({
+    onBackgroundClick,
+    onEngineStop,
     ref,
     graphData,
     onNodeClick,
   }: {
+    onBackgroundClick: () => void;
+    onEngineStop: () => void;
     ref: Ref<unknown>;
     graphData: { nodes: { id: number; name: string }[] };
     onNodeClick: (n: { id: number }) => void;
   }) => {
+    canvas.background = onBackgroundClick;
+    canvas.stop = onEngineStop;
     useImperativeHandle(ref, () => ({
       graph2ScreenCoords: () => ({ x: 10, y: 10 }),
-      zoomToFit: () => {},
-      centerAt: () => {},
+      zoomToFit: canvas.zoomToFit,
+      centerAt: canvas.centerAt,
       zoom: () => 1,
     }));
     return graphData.nodes.map((n) => (
@@ -348,7 +361,7 @@ it("keeps a locked Colour by column across embedding switches and skips missing 
   });
 });
 
-it("handles Show in embeddings focusRequest for an unloaded match and clears highlight on Escape", async () => {
+it("jumps to an unloaded row without opening filters and leaves search available", async () => {
   const calls: { op: string; body?: Record<string, unknown> }[] = [];
   let handledCount = 0;
   const summaryWithText = {
@@ -411,7 +424,8 @@ it("handles Show in embeddings focusRequest for an unloaded match and clears hig
         focusRequest={{
           table: "people",
           condition: { field: "id", operator: "equals", value: "42" },
-          nonce: 1,
+          name: "Niels Bohr",
+          label: "Person",
         }}
         onFocusRequestHandled={() => {
           handledCount += 1;
@@ -432,16 +446,37 @@ it("handles Show in embeddings focusRequest for an unloaded match and clears hig
   expect(nearestCall?.body?.row).toBe(42);
   expect(nearestCall?.body?.i).toBeUndefined();
   expect(container.querySelector("h2")?.textContent).toBe("Niels Bohr");
-  expect(container.querySelector(".embedding-search-count")?.textContent).toBe(
-    "1 match",
+  expect(container.querySelector(".embedding-jump")?.textContent).toContain(
+    "Niels Bohr",
   );
+  expect(container.querySelector(".embedding-find")).not.toBeNull();
+  expect(container.querySelector(".embedding-find-panel")).toBeNull();
 
-  // Pressing Escape removes the find highlight without clearing the selection.
+  // The new 2D canvas must centre the retained point without another lookup.
+  const switchTo = (mode: string) =>
+    act(async () =>
+      [...container.querySelectorAll("button")]
+        .find((b) => b.textContent === mode)!
+        .click(),
+    );
+  await switchTo("3D");
+  canvas.centerAt.mockClear();
+  await switchTo("2D");
+  expect(canvas.centerAt).toHaveBeenCalledTimes(1);
+  canvas.zoomToFit.mockClear();
+  canvas.stop();
+  expect(canvas.zoomToFit).not.toHaveBeenCalled();
+  expect(calls.filter((c) => c.op === "embedding-find")).toHaveLength(1);
+
+  await switchTo("2D");
+  // Escape ends the jump without clearing the selection or moving the camera.
   await act(async () => {
     document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" }));
   });
-  expect(container.querySelector(".embedding-search-count")).toBeNull();
+  expect(container.querySelector(".embedding-jump")).toBeNull();
+  expect(container.querySelector(".embedding-find")).not.toBeNull();
   expect(container.querySelector("h2")?.textContent).toBe("Niels Bohr");
+  expect(canvas.centerAt).toHaveBeenCalledTimes(1);
   expect(
     container.querySelectorAll(".embedding-find-chips button").length,
   ).toBe(0);
@@ -750,4 +785,140 @@ it("clears results and highlights when removing the final condition chip", async
   expect(trigger.textContent).toBe("Filters");
   expect(container.querySelector(".embedding-match-list")).toBeNull();
   expect(container.querySelector("h2")?.textContent).toBe("Ada");
+});
+
+it("follows a graph key across columns and ignores stale lookups and skipped rows", async () => {
+  const people = source.tables[0];
+  const multi = {
+    ...source,
+    tables: [
+      { ...people, name: "other" },
+      {
+        ...people,
+        fields: ["first", "second", "missing"].map((name) => ({
+          ...people.fields[0],
+          name,
+        })),
+      },
+    ],
+  };
+  let resolveFirst!: (value: unknown) => void;
+  const first = new Promise((resolve) => (resolveFirst = resolve));
+  let openSecond!: (value: unknown) => void;
+  const second = new Promise((resolve) => (openSecond = resolve));
+  const rpc = vi.fn(async (op: string, body?: Record<string, unknown>) => {
+    const column = body?.column;
+    if (op === "embedding-open")
+      return column === "second" ? second : { ...summary, column };
+    if (op === "embedding-find") {
+      expect(body?.conditions).toEqual([
+        { field: "id", operator: "equals", value: "2" },
+      ]);
+      if (column === "first") return first;
+      return { matches: column === "second" ? [row(1, "Grace").point] : [] };
+    }
+    if (op === "embedding-nearest") return row(1, "Grace");
+  });
+  await act(async () =>
+    root.render(
+      <EmbeddingView
+        source={multi}
+        theme="dark"
+        rpc={rpc as never}
+        onProperties={() => {}}
+        onShowInGraph={() => {}}
+        focusRequest={{
+          table: "people",
+          name: "Grace",
+          label: "Person",
+          condition: { field: "id", operator: "equals", value: "2" },
+        }}
+      />,
+    ),
+  );
+  const picker = container.querySelector<HTMLSelectElement>(
+    ".embedding-jump select",
+  )!;
+  expect(picker.options).toHaveLength(3);
+  // The first lookup is still pending. Its fit must finish synchronously.
+  canvas.zoomToFit.mockClear();
+  canvas.stop();
+  expect(canvas.zoomToFit).toHaveBeenCalledWith(0, 36);
+  const change = (i: number) =>
+    act(async () => {
+      picker.selectedIndex = i;
+      picker.dispatchEvent(new Event("change", { bubbles: true }));
+    });
+  await change(1);
+  expect(rpc.mock.calls.filter(([op]) => op === "embedding-find")).toHaveLength(
+    1,
+  );
+  await act(async () => openSecond({ ...summary, column: "second" }));
+  expect(rpc).toHaveBeenCalledWith(
+    "embedding-nearest",
+    expect.objectContaining({ column: "second", i: 1 }),
+  );
+  await act(async () =>
+    [...container.querySelectorAll("button")]
+      .find((b) => b.textContent === "point Ada")!
+      .click(),
+  );
+  expect(container.querySelector(".embedding-jump")?.textContent).toContain(
+    "Grace",
+  );
+  await act(async () => canvas.background());
+  expect(container.querySelector('[role="menu"]')).toBeNull();
+  expect(container.querySelector(".embedding-jump")).not.toBeNull();
+  await change(2);
+  await act(async () => resolveFirst({ matches: [row(0, "Ada").point] }));
+  expect(container.textContent).toContain(
+    "Grace has no complete vector in missing.",
+  );
+  expect(
+    rpc.mock.calls.filter(([op]) => op === "embedding-nearest"),
+  ).toHaveLength(2);
+  await act(async () =>
+    container
+      .querySelector<HTMLButtonElement>(".embedding-jump button")!
+      .click(),
+  );
+  expect(container.querySelector(".embedding-jump")).toBeNull();
+  expect(container.querySelector(".embedding-find")).not.toBeNull();
+});
+
+it("keeps Escape available after a point and background click during a jump", async () => {
+  const rpc = async (op: string) => {
+    if (op === "embedding-open") return summary;
+    if (op === "embedding-find") return { matches: [row(0, "Ada").point] };
+    if (op === "embedding-nearest") return row(0, "Ada");
+  };
+  await act(async () =>
+    root.render(
+      <EmbeddingView
+        source={source}
+        theme="dark"
+        rpc={rpc as never}
+        onProperties={() => {}}
+        onShowInGraph={() => {}}
+        focusRequest={{
+          table: "people",
+          name: "Ada",
+          label: "Person",
+          condition: { field: "id", operator: "equals", value: "1" },
+        }}
+      />,
+    ),
+  );
+  await act(async () =>
+    [...container.querySelectorAll("button")]
+      .find((b) => b.textContent === "point Ada")!
+      .click(),
+  );
+  expect(container.querySelector('[role="menu"]')).not.toBeNull();
+  await act(async () => canvas.background());
+  expect(container.querySelector(".embedding-jump")).not.toBeNull();
+  await act(async () => {
+    document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" }));
+  });
+  expect(container.querySelector(".embedding-jump")).toBeNull();
 });
