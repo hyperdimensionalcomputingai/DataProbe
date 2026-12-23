@@ -135,7 +135,8 @@ const DARK_HALO_FRAGMENT = /* glsl */ `
     bool isSelected = vState > 1.5 && vState < 2.5;
     bool isHovered = vState > 2.5;
     bool isNear = vState > 0.5 && vState < 1.5;
-    bool isReceded = vState < -0.5;
+    // Receded points must not add coloured bloom back over the dimmed orb.
+    if (vState < -0.5) discard;
 
     float outerFalloff = mix(3.6, 1.9, vCoc);
     float innerFalloff = mix(14.5, 4.4, vCoc);
@@ -143,14 +144,13 @@ const DARK_HALO_FRAGMENT = /* glsl */ `
     float innerGlow = exp(-d2 * innerFalloff);
     float edgeMask = smoothstep(1.0, 0.58, sqrt(d2));
 
-    vec3 baseCol = isSelected ? mix(vec3(1.0, 0.99, 0.97), uSelectedTint, 0.16) : vColor;
+    vec3 baseCol = isSelected ? uSelectedTint : vColor;
     // Keep outer bloom rich in true jewel hue; concentrate hot white strictly at the center.
     vec3 glowCol = mix(baseCol, vec3(1.0, 0.995, 0.98), pow(innerGlow, 1.4) * (isSelected ? 0.92 : 0.42));
 
     float stateGain = isSelected ? 1.25
       : isHovered ? 0.98
       : isNear ? 0.86
-      : isReceded ? 0.1
       : 0.62;
     // Out-of-focus foreground bokeh gets softer so it floats cinematically instead of burning out.
     float dofDim = mix(1.0, 0.58, vCoc);
@@ -222,6 +222,13 @@ const ORB_FRAGMENT = /* glsl */ `
     bool isHovered = vState > 2.5;
     bool isNear = vState > 0.5 && vState < 1.5;
     bool isReceded = vState < -0.5;
+    float recededAlpha = mix(0.11, 0.06, vDepthNorm);
+    vec3 baseCol = isSelected ? uAccentColor : vColor;
+    if (isReceded) {
+      float luma = dot(baseCol, vec3(0.299, 0.587, 0.114));
+      baseCol = mix(vec3(luma), baseCol, 0.34);
+      baseCol = mix(baseCol, uBgColor, 0.40);
+    }
 
     if (uLightMode > 0.5) {
       // LIGHT MODE: studio-lit translucent glass/ceramic 3D spheres with aerial perspective.
@@ -269,13 +276,6 @@ const ORB_FRAGMENT = /* glsl */ `
       float subsurface = pow(clamp(dot(-N, L1) * 0.5 + 0.5, 0.0, 1.0), 2.1);
       float fresnel = pow(1.0 - nz, 2.4);
 
-      vec3 baseCol = isSelected ? uAccentColor : vColor;
-      if (isReceded) {
-        float luma = dot(baseCol, vec3(0.299, 0.587, 0.114));
-        baseCol = mix(vec3(luma), baseCol, 0.34);
-        baseCol = mix(baseCol, uBgColor, 0.40);
-      }
-
       // Rich satin-glass shading: warm key, translucent lower-right glow, crisp specular & rim.
       vec3 lit = baseCol * (0.36 + 0.66 * diff + 0.18 * subsurface)
         + mix(baseCol, vec3(1.0), 0.75) * (0.20 * sheen + 0.16 * bounce)
@@ -288,7 +288,7 @@ const ORB_FRAGMENT = /* glsl */ `
       float aerial = vDepthNorm * (isSelected ? 0.08 : isNear ? 0.18 : 0.42);
       lit = mix(lit, uBgColor, aerial);
 
-      float coreAlpha = sphereMask * (isReceded ? mix(0.11, 0.06, vDepthNorm) : mix(0.98, 0.84, vDepthNorm * 0.5));
+      float coreAlpha = sphereMask * (isReceded ? recededAlpha : mix(0.98, 0.84, vDepthNorm * 0.5));
 
       // Composite: shadow -> ring -> glossy sphere core.
       vec3 outCol = shadowCol;
@@ -319,22 +319,21 @@ const ORB_FRAGMENT = /* glsl */ `
       float bodyGlow = pow(nz, 0.9);
       float rim = pow(1.0 - nz, 2.0);
 
-      vec3 baseCol = isSelected ? vec3(1.0, 0.99, 0.97) : vColor;
+      float shine = isReceded ? 0.30 : 1.0;
       vec3 lit = baseCol * (0.48 + 0.68 * bodyGlow)
-        + mix(baseCol, vec3(1.0, 0.995, 0.98), isSelected ? 0.95 : 0.78) * hotCenter * (isSelected ? 0.95 : 0.68)
-        + vec3(1.0, 0.995, 0.98) * spec * 0.58
-        + baseCol * rim * 0.36;
+        + mix(baseCol, vec3(1.0, 0.995, 0.98), isSelected ? 0.42 : 0.78) * shine * hotCenter * (isSelected ? 0.52 : 0.68)
+        + vec3(1.0, 0.995, 0.98) * shine * spec * (isSelected ? 0.34 : 0.58)
+        + baseCol * shine * rim * 0.36;
 
       float depthDim = mix(1.0, 0.52, vDepthNorm);
       float stateAlpha = isSelected ? 1.0
         : isHovered ? 0.98
         : isNear ? 0.95
-        : isReceded ? 0.14
         : 0.90;
       float dofAlpha = mix(1.0, 0.58, vCoc);
 
       vec3 finalCol = mix(uBgColor, lit, depthDim);
-      float finalAlpha = mask * stateAlpha * dofAlpha * mix(1.0, 0.72, vDepthNorm);
+      float finalAlpha = mask * (isReceded ? recededAlpha : stateAlpha * dofAlpha * mix(1.0, 0.72, vDepthNorm));
       if (finalAlpha < 0.008) discard;
       gl_FragColor = vec4(finalCol, finalAlpha);
     }
